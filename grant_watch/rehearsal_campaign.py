@@ -7,6 +7,8 @@ import sqlite3
 from datetime import date, timedelta
 
 from .rehearsal_api import Provider
+from .rehearsal_copy import save_evidence
+from .rehearsal_projects import write_wave
 from .rehearsal_data import SENDERS, after
 
 DAILY_TARGET = 130
@@ -27,7 +29,11 @@ def initialize(db: sqlite3.Connection) -> None:
     CREATE TABLE IF NOT EXISTS steps (
       org INTEGER REFERENCES awards, wave INTEGER, recipient TEXT, cc TEXT, subject TEXT, body TEXT,
       due TEXT, sent TEXT, receipt TEXT UNIQUE, status TEXT, PRIMARY KEY(org,wave));
+    CREATE TABLE IF NOT EXISTS project_evidence (org INTEGER PRIMARY KEY REFERENCES awards,site TEXT,work TEXT,context TEXT,milestone TEXT,comparison_site TEXT);
+    CREATE TABLE IF NOT EXISTS personalized_steps(org INTEGER,wave INTEGER,PRIMARY KEY(org,wave), FOREIGN KEY(org,wave) REFERENCES steps(org,wave));
+    CREATE TABLE IF NOT EXISTS copy_upgrade(version INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS ticks (day TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS response_actions(id TEXT PRIMARY KEY REFERENCES responses, cancelled INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS responses (
       id TEXT PRIMARY KEY, org INTEGER REFERENCES awards, day TEXT, kind TEXT, contact TEXT, text TEXT);
     """)
@@ -55,41 +61,6 @@ def discover(db: sqlite3.Connection, api: Provider, day: date) -> None:
     db.commit()
 
 
-def draft(award: sqlite3.Row, contacts: list[dict], index: int) -> tuple[str, str]:
-    """Use only fixture award details, and identify Monarch clearly on every touch."""
-    first = contacts[index]["name"].split()[0]
-    entity, number, topic = award["entity"], award["id"], award["topic"]
-    sender = award["sender"].split("@")[0].title()
-    subject = f"{entity} | {number} | {topic}"
-    previous = contacts[0]["name"]
-    if index == 0:
-        lead = (
-            f"Congratulations to {entity} on the ${award['amount']:,} {award['program']} award. "
-            f"The award record lists {award['purpose']}."
-        )
-        if award["applicant"] == contacts[0]["name"]:
-            lead += " It lists you as the applicant contact."
-        question = f"Is your team evaluating options for {topic}, or is that decision further out?"
-    elif index == 1:
-        lead = (
-            f"I wrote to {previous} about {entity}’s {award['program']} award ({number}). "
-            f"The record mentions {award['purpose']}."
-        )
-        question = f"Are you the right person to ask about timing for {topic}?"
-    else:
-        lead = (
-            f"I reached out to {previous} and {contacts[1]['name']} about {entity}’s "
-            f"${award['amount']:,} award for {award['purpose']}."
-        )
-        question = (
-            "Would a short conversation be useful, or should I close the loop here?"
-        )
-    return (
-        subject,
-        f"Hi {first},\n\n{lead}\n\n{question}\n\n{sender}\nMonarch Connected",
-    )
-
-
 def research(db: sqlite3.Connection, api: Provider, day: date) -> None:
     """Look up contacts via fake ZoomInfo, check fake NeverBounce, and queue complete teams."""
     # Count completed decisions as well as holds across restarts of the same date.
@@ -112,7 +83,11 @@ def research(db: sqlite3.Connection, api: Provider, day: date) -> None:
             "applicant",
             "source",
         )
-        if not evidence or any(evidence.get(field) != a[field] for field in facts):
+        if (
+            not evidence
+            or not evidence.get("project")
+            or any(evidence.get(field) != a[field] for field in facts)
+        ):
             with db:
                 db.execute(
                     "UPDATE awards SET status='Research hold',reason=?,researched=? WHERE org=?",
@@ -133,6 +108,7 @@ def research(db: sqlite3.Connection, api: Provider, day: date) -> None:
         emails = {p["id"]: p["email"] for p in details}
         approved = []
         with db:
+            save_evidence(db, a["org"], evidence["project"])
             for p in picks:
                 email = emails.get(p["id"], "")
                 verdict = (
@@ -172,7 +148,7 @@ def research(db: sqlite3.Connection, api: Provider, day: date) -> None:
             else:
                 state, reason = "Queued", ""
                 for idx, p in enumerate(approved):
-                    subject, body = draft(a, approved, idx)
+                    subject, body = write_wave(a, evidence["project"], approved, idx)
                     db.execute(
                         "INSERT INTO steps VALUES(?,?,?,?,?,?,?,NULL,NULL,?)",
                         (
@@ -185,6 +161,10 @@ def research(db: sqlite3.Connection, api: Provider, day: date) -> None:
                             a["campaign"] if idx == 0 else None,
                             "Queued" if idx == 0 else "Waiting for prior wave",
                         ),
+                    )
+                    db.execute(
+                        "INSERT INTO personalized_steps VALUES(?,?)",
+                        (a["org"], idx + 1),
                     )
             db.execute(
                 "UPDATE awards SET status=?,reason=?,researched=? WHERE org=?",
@@ -202,10 +182,15 @@ def collect_responses(db: sqlite3.Connection, api: Provider, day: date) -> None:
                 reply,
             ).rowcount
             if changed:
-                db.execute(
-                    "UPDATE steps SET status='Stopped' WHERE org=? AND receipt IS NULL",
+                cancelled = db.execute(
+                    "UPDATE steps SET status='Stopped' WHERE org=? AND receipt IS NULL AND status!='Stopped'",
                     (reply["org"],),
+                ).rowcount
+                db.execute(
+                    "INSERT INTO response_actions VALUES(?,?)", (reply["id"], cancelled)
                 )
+                if not cancelled:
+                    continue
                 db.execute(
                     "UPDATE awards SET status='Stopped',reason=? WHERE org=?",
                     (reply["kind"], reply["org"]),

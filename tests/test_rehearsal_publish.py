@@ -25,6 +25,7 @@ from grant_watch import rehearsal_report
 def _report() -> dict:
     """Return day-one and historical simulated human replies plus a nonhuman ledger entry."""
     tabs = {name: [["Heading", "Details"], ["Fixture", "=1+1"]] for name in pub.TABS}
+    tabs["Awards"] = [["Campaign week", "Organization"], ["2026-11-23", "Test School"]]
     tabs["Responses"] += [
         ["Automatic response", "Out of office"],
         ["Bounce", "Undeliverable"],
@@ -42,6 +43,7 @@ def _report() -> dict:
     )
     past = dict(
         id="old",
+        week="2026-11-23",
         entity="Test School",
         sender="kerry",
         contact="Deb",
@@ -54,6 +56,21 @@ def _report() -> dict:
         simulation=True,
         title="Grant outreach rehearsal",
         summary="Three simulated emails.",
+        campaigns=[
+            dict(
+                week="2026-11-23",
+                status="Active",
+                organizations=1,
+                held=0,
+                stopped=0,
+                replies=2,
+                updated_copy=0,
+                waves=[
+                    dict(wave=i, sent=int(i == 1), pending=int(i > 1), stopped=0)
+                    for i in (1, 2, 3)
+                ],
+            )
+        ],
         tabs=tabs,
         examples=[example],
         replies=[past, today],
@@ -79,6 +96,16 @@ class FakeRemote:
             "permalink": "https://monarch.slack.com/archives/playground/test"
         }
 
+    def awards_tab_id(self, file_id: str) -> int:
+        """Return the fixture spreadsheet’s actual tab ID."""
+        return 28
+
+    def verify_message(
+        self, key: str, thread: str, ts: str, day: str, expected: str
+    ) -> None:
+        """Require a known remote receipt for any mutation in the fixture."""
+        assert self.messages[key] == ts
+
     def file_stamp(self, kind: str) -> guard.RemoteStamp | None:
         """Read the durable ownership and watermark on an accepted artifact."""
         return self.stamps.get(kind) if kind in self.files else None
@@ -93,7 +120,11 @@ class FakeRemote:
         self.uploads.append((kind, file_id))
         self.files[kind] = file_id or f"id-{kind}"
         self.stamps[kind] = guard.RemoteStamp(
-            self.files[kind], self.owner, self.day, self.digests[kind]
+            self.files[kind],
+            self.owner,
+            self.day,
+            self.digests[kind],
+            guard.PRESENTATION_VERSION,
         )
         if self.fail_after == kind:
             self.fail_after = ""
@@ -104,15 +135,31 @@ class FakeRemote:
         """Return a previously accepted exact marker."""
         return self.messages.get(key, "")
 
-    def write_message(self, key: str, text: str, ts: str, thread: str) -> str:
+    def write_message(
+        self,
+        key: str,
+        text: str,
+        ts: str,
+        thread: str,
+        *,
+        color: str = "",
+        content_digest: str = "",
+    ) -> str:
         """Record one post or targeted edit."""
         self.posts.append((key, text, ts, thread))
         self.messages[key] = ts or f"10.{len(self.posts)}"
-        if not thread:
+        if key == f"{pub.MARKER}:root":
             self.stamps["root"] = guard.RemoteStamp(
-                self.messages[key], self.owner, self.day, self.digests["root"]
+                self.messages[key],
+                self.owner,
+                self.day,
+                self.digests["root"],
+                guard.PRESENTATION_VERSION,
+                pub._digest([self.owner, text]),
             )
-        if self.fail_after == key:
+        if self.fail_after == key or (
+            self.fail_after == "weekly-history" and key.endswith(":history")
+        ):
             self.fail_after = ""
             raise TimeoutError(key)
         return self.messages[key]
@@ -173,14 +220,14 @@ def test_updates_one_card_and_threads_only_human_responses(setup: tuple) -> None
     path, report, remote = setup
     first = pub.publish_report(path, live=True)
     assert first["channel"] == "C0B02721MNK"
-    assert first["root_ts"] == "10.1" and first["thread_alerts"] == 2
+    assert first["root_ts"] == "10.3" and first["thread_alerts"] == 2
     assert remote.uploads == [("sheet", ""), ("doc", "")]
-    assert [row[-1] for row in remote.posts] == ["", "10.1", "10.1"]
-    assert "earlier human reply" in remote.posts[1][1]
-    assert "&lt;@TEST&gt;" in remote.posts[2][1]
+    assert [row[-1] for row in remote.posts] == ["", "10.1", "", "10.1", "10.1"]
+    assert "earlier human reply" in remote.posts[4][1]
+    assert "&lt;@TEST&gt;" in remote.posts[3][1]
     assert "Out of office" not in str(remote.posts)
     assert pub.publish_report(path, live=True) == first
-    assert len(remote.posts) == 3 and len(remote.uploads) == 2
+    assert len(remote.posts) == 5 and len(remote.uploads) == 2
     report.update(as_of="2026-12-01", summary="Another simulated day.")
     report["tabs"]["Overview"].append(["New", "Row"])
     report["replies"].append(
@@ -192,7 +239,7 @@ def test_updates_one_card_and_threads_only_human_responses(setup: tuple) -> None
         result["sheet_url"] == first["sheet_url"]
         and result["doc_url"] == first["doc_url"]
     )
-    assert remote.posts[-2][2:] == ("10.1", "")
+    assert remote.posts[-2][2:] == ("10.3", "")
     assert remote.posts[-1][-1] == "10.1"
     assert remote.uploads[-2:] == [("sheet", "id-sheet"), ("doc", "id-doc")]
     report["as_of"] = "2026-11-30"
@@ -202,7 +249,7 @@ def test_updates_one_card_and_threads_only_human_responses(setup: tuple) -> None
 
 
 @pytest.mark.parametrize(
-    "key", ["sheet", "doc", f"{pub.MARKER}:root", f"{pub.MARKER}:history"]
+    "key", ["sheet", "doc", f"{pub.MARKER}:root", "weekly-history"]
 )
 def test_lost_receipt_recovers_without_duplicate(setup: tuple, key: str) -> None:
     """Recovery updates an existing mutable object and adopts an immutable alert without reposting."""
@@ -212,7 +259,7 @@ def test_lost_receipt_recovers_without_duplicate(setup: tuple, key: str) -> None
         pub.publish_report(path, live=True)
     pub.publish_report(path, live=True)
     assert len([row for row in remote.uploads if not row[1]]) == 2
-    assert len([row for row in remote.posts if not row[2]]) == 3
+    assert len([row for row in remote.posts if not row[2]]) == 5
 
 
 def test_unknown_creation_holds_if_remote_not_visible(setup: tuple) -> None:
@@ -275,6 +322,7 @@ def test_verified_google_and_slack_destinations() -> None:
         "grantRehearsal": f"{pub.MARKER}-sheet",
         "grantOwner": remote.owner,
         "grantDay": remote.day,
+        "grantViewVersion": str(guard.PRESENTATION_VERSION),
         "grantDigest": remote.digests["sheet"],
     }
     assert remote.write_file("sheet", b"source", "") == "id"
@@ -355,7 +403,7 @@ def test_explicit_google_rejection_can_be_retried(
     with pytest.raises(pub.PublicationHold, match="Google HTTP 403"):
         pub.publish_report(path, live=True)
     monkeypatch.setattr(remote, "write_file", initial)
-    assert pub.publish_report(path, live=True)["root_ts"] == "10.1"
+    assert pub.publish_report(path, live=True)["root_ts"] == "10.3"
 
 
 def test_recovered_root_does_not_repost_existing_alerts(setup: tuple) -> None:
@@ -365,7 +413,7 @@ def test_recovered_root_does_not_repost_existing_alerts(setup: tuple) -> None:
     with sqlite3.connect(path) as conn:
         conn.execute("DELETE FROM rehearsal_publication")
     assert pub.publish_report(path, live=True) == first
-    assert len([row for row in remote.posts if not row[2]]) == 3
+    assert len([row for row in remote.posts if not row[2]]) == 5
 
 
 def test_different_ledgers_and_locations_are_rejected_before_remote_access(
@@ -425,7 +473,7 @@ def test_legacy_enrollment_requires_matching_three_receipts(setup: tuple) -> Non
         )
     with pytest.raises(pub.PublicationHold):
         pub.publish_report(db, live=True)
-    assert len(remote.uploads) == 2 and len(remote.posts) == 3
+    assert len(remote.uploads) == 2 and len(remote.posts) == 5
     with sqlite3.connect(db) as conn:
         conn.execute(
             "UPDATE rehearsal_publication SET provider_id=? WHERE key='root'",
@@ -433,7 +481,7 @@ def test_legacy_enrollment_requires_matching_three_receipts(setup: tuple) -> Non
         )
     assert pub.publish_report(db, live=True)["root_ts"] == first["root_ts"]
     assert all(s.owner == remote.owner for s in remote.stamps.values())
-    assert len([p for p in remote.posts if not p[2]]) == 3
+    assert len([p for p in remote.posts if not p[2]]) == 5
 
 
 def test_google_create_transport_does_not_retry_lost_responses(
@@ -458,3 +506,200 @@ def test_google_create_transport_does_not_retry_lost_responses(
         )
     assert session.request.call_count == 1
     assert session.request.call_args.kwargs["allow_redirects"] is False
+
+
+def test_week_cards_transition_in_place_and_responses_route_to_their_cohort(
+    setup: tuple,
+) -> None:
+    """Completion edits the green card to a grey flag and preserves each distinct reply thread."""
+    db, report, remote = setup
+    another = deepcopy(report["campaigns"][0])
+    another.update(week="2026-11-30", status="Upcoming", replies=0)
+    for row in another["waves"]:
+        row.update(sent=0, pending=1)
+    report["campaigns"].append(another)
+    report["tabs"]["Awards"].append([another["week"], "Another School"])
+    first = pub.publish_report(db, live=True)
+
+    def key(week: str) -> str:
+        """Return the immutable, owner-scoped weekly root key."""
+        return f"{pub.MARKER}:{remote.owner}:campaign:{week}"
+
+    one = remote.messages[key("2026-11-23")]
+    two = remote.messages[key("2026-11-30")]
+    assert one != two and first["root_ts"] not in {one, two}
+    assert set(first["campaign_urls"]) == {"2026-11-23", "2026-11-30"}
+    assert "#gid=28&range=A2:B2" in next(
+        p[1] for p in remote.posts if p[0] == key("2026-11-23")
+    )
+    assert "#gid=28&range=A3:B3" in next(
+        p[1] for p in remote.posts if p[0] == key("2026-11-30")
+    )
+    assert not any(p[3] == two for p in remote.posts)
+    report["as_of"] = "2026-12-01"
+    report["campaigns"][0].update(status="Complete")
+    for wave in report["campaigns"][0]["waves"]:
+        wave.update(sent=1, pending=0)
+    another.update(status="Active", replies=1)
+    another["waves"][0].update(sent=1, pending=0)
+    report["replies"].append(
+        dict(
+            report["replies"][-1],
+            week=another["week"],
+            date=report["as_of"],
+            id="other",
+        )
+    )
+    pub.publish_report(db, live=True)
+    assert any(
+        ":checkered_flag: *Complete*" in p[1] and p[2] == one for p in remote.posts
+    )
+    assert any(
+        ":large_green_circle: *Active*" in p[1] and p[2] == two for p in remote.posts
+    )
+    assert (
+        next(p for p in remote.posts if p[0].endswith(pub._digest("other")))[-1] == two
+    )
+    waves = [p for p in remote.posts if ":wave:" in p[0] and not p[2]]
+    assert len(waves) == len({p[0] for p in waves}) == 4
+    report["as_of"] = "2026-12-02"
+    report["campaigns"][0]["waves"][2]["pending"] = 1
+    with pytest.raises(pub.PublicationHold, match="pending wave"):
+        pub.publish_report(db, live=True)
+
+
+@pytest.mark.parametrize(
+    "status,color,icon",
+    [
+        ("Complete", "#9E9E9E", ":checkered_flag:"),
+        ("Active", "#2EB67D", ":large_green_circle:"),
+        ("Upcoming", "#9E9E9E", ":calendar:"),
+        ("Stopped", "#E01E5A", ":red_circle:"),
+    ],
+)
+def test_slack_card_payload_displays_one_colored_title(
+    status: str, color: str, icon: str
+) -> None:
+    """Slack's colored attachment supplies the visible title; the fallback is for notifications."""
+    drive, slack = MagicMock(), MagicMock()
+    drive.drives.return_value.get.return_value.execute.return_value = {
+        "id": "drive",
+        "name": "Grant Exports",
+    }
+    slack.auth_test.return_value = {"team_id": pub.TEAM, "user_id": guard.GRANT_USER}
+    slack.chat_postMessage.return_value = {"channel": pub.PLAYGROUND, "ts": "10.21"}
+    d = pub.Destinations(drive, "drive", slack, MagicMock())
+    d.owner, d.day = "test-owner", "2026-12-01"
+    c = _report()["campaigns"][0]
+    c["status"] = status
+    text = pub.weekly.card_text(
+        c, "https://docs.google.com/spreadsheets/d/example/edit#gid=30&range=A2:M7"
+    )
+    d.write_message(
+        "k",
+        text,
+        "",
+        "",
+        color=pub.weekly.LOOK[status][0],
+        content_digest="fingerprint",
+    )
+    args = slack.chat_postMessage.call_args.kwargs
+    assert args["text"] == "" and args["blocks"] == []
+    att = args["attachments"][0]
+    assert att["color"] == color and icon in att["fallback"]
+    body = att["blocks"][0]["text"]["text"]
+    assert body.count("Week of") == 1 and "|Campaign data>" in body
+    assert "\n\n" in body
+
+
+def test_approved_v1_receipts_upgrade_once_and_retain_prior_alerts(
+    setup: tuple,
+) -> None:
+    """Only the bound V1 receipt set may upgrade to V2 on the same day without replaying old replies."""
+    db, report, remote = setup
+    first = pub.publish_report(db, live=True)
+    # Represent a positively receipted V1 deployment and erase the V2-only weekly records.
+    with sqlite3.connect(db) as conn:
+        for k, v in list(remote.stamps.items()):
+            old = "v1-report-" + k
+            prior = (
+                pub._digest([v.owner, v.day, old])
+                if k != "root"
+                else pub._digest([v.owner, "old root text"])
+            )
+            remote.stamps[k] = replace(v, version=1, digest=old, receipt_digest=prior)
+            conn.execute(
+                "UPDATE rehearsal_publication SET digest=? WHERE key=?", (prior, k)
+            )
+        conn.execute("DELETE FROM rehearsal_publication WHERE key LIKE 'campaign:%'")
+        conn.execute(
+            "INSERT INTO rehearsal_publication(key,provider_id,digest) VALUES('history','10.50','old')"
+        )
+        conn.execute(
+            "UPDATE rehearsal_publication SET digest='tampered' WHERE key='doc'"
+        )
+    remote.messages = {
+        k: v for k, v in remote.messages.items() if ":campaign:" not in k
+    }
+    report["tabs"]["Wave 1"].append(["Reviewed", "Improved simulated draft"])
+    with pytest.raises(pub.PublicationHold, match="exact prior receipt"):
+        pub.publish_report(db, live=True)
+    prior = remote.stamps["doc"]
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE rehearsal_publication SET digest=? WHERE key='doc'",
+            (prior.receipt_digest,),
+        )
+    before = len(remote.posts)
+    remote.fail_after = "sheet"
+    with pytest.raises(TimeoutError):
+        pub.publish_report(db, live=True)
+    report["summary"] = "Changed while migration was in flight"
+    with pytest.raises(pub.PublicationHold, match="original snapshot"):
+        pub.publish_report(db, live=True)
+    report["summary"] = "Three simulated emails."
+    result = pub.publish_report(db, live=True)
+    assert (
+        result["root_ts"] == first["root_ts"]
+        and result["sheet_url"] == first["sheet_url"]
+    )
+    assert all(v.version == guard.PRESENTATION_VERSION for v in remote.stamps.values())
+    assert not any(
+        "human reply" in p[1].lower() and ":reply-" in p[0]
+        for p in remote.posts[before:]
+    )
+    assert not any(p[0].endswith(":history") for p in remote.posts[before:])
+    after = len(remote.posts)
+    pub.publish_report(db, live=True)
+    assert len(remote.posts) == after
+
+
+def test_slack_singular_and_plural_labels() -> None:
+    """Use plain singulars throughout both weekly cards and threaded highlights."""
+    c = _report()["campaigns"][0]
+    c["replies"] = 1
+    assert (
+        "1 organization · 1 simulated email · 1 human reply\n"
+        in pub.weekly.card_text(c, "fixture")
+    )
+    assert "1 simulated email ·" in pub.weekly.wave_text(c["waves"][0])
+    c["waves"][0]["sent"] = 2
+    assert "2 simulated emails ·" in pub.weekly.wave_text(c["waves"][0])
+
+
+def test_immutable_reply_link_survives_awards_row_shift(setup: tuple) -> None:
+    """Only the weekly card's range changes when new awards shift yesterday's rows."""
+    db, report, remote = setup
+    first = pub.publish_report(db, live=True)
+    reply = next(p for p in remote.posts if p[0].endswith(pub._digest("today")))
+    url = first["campaign_urls"]["2026-11-23"]
+    assert f"<{url}|Campaign card>" in reply[1] and "#gid=" not in reply[1]
+    report["as_of"] = "2026-12-01"
+    another = deepcopy(report["campaigns"][0])
+    another.update(week="2026-12-07", status="Upcoming")
+    report["campaigns"].append(another)
+    report["tabs"]["Awards"].insert(1, ["2026-12-07", "New school"])
+    pub.publish_report(db, live=True)
+    edits = [p for p in remote.posts if p[0].endswith(":campaign:2026-11-23") and p[2]]
+    assert len(edits) == 1 and "#gid=28&range=A3:B3" in edits[0][1]
+    assert [p for p in remote.posts if p[0] == reply[0]] == [reply]

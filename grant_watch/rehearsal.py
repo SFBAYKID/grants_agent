@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from . import rehearsal_campaign as campaign
 from .rehearsal_api import serve
+from .rehearsal_copy import upgrade
 from .rehearsal_data import CAMPAIGN_ID, PROVIDER_ID, connect, seed
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -61,7 +62,10 @@ def run(db: Path, through: date, *, start: date | None = None) -> int:
             cursor = (
                 date.fromisoformat(previous) + timedelta(days=1) if previous else first
             )
-            if cursor > through:
+            upgraded = conn.execute(
+                "SELECT 1 FROM copy_upgrade WHERE version=2"
+            ).fetchone()
+            if cursor > through and upgraded:
                 return 0
             provider_db = db.with_name("providers.sqlite3")
             unfinished = conn.execute("SELECT day FROM open_tick").fetchone()
@@ -72,6 +76,7 @@ def run(db: Path, through: date, *, start: date | None = None) -> int:
                 serve(provider_db) as api,
                 closing(connect(provider_db, PROVIDER_ID)) as fixture,
             ):
+                upgrade(conn, api)
                 while cursor <= through:
                     if cursor.weekday() < 5:
                         with conn:

@@ -109,7 +109,13 @@ def dispatch(conn: sqlite3.Connection, method: str, target: str, body: dict) -> 
         record = conn.execute(
             "SELECT * FROM awards WHERE id=?", (route.path.removeprefix("/records/"),)
         ).fetchone()
-        return {"data": dict(record) if record else None}
+        if not record:
+            return {"data": None}
+        exhibit = conn.execute(
+            "SELECT site,work,context,milestone,comparison_site FROM project_exhibits WHERE org=?",
+            (record["org"],),
+        ).fetchone()
+        return {"data": {**dict(record), "project": dict(exhibit) if exhibit else None}}
     if method == "POST" and route.path == "/gtm/data/v1/contacts/search":
         rows = conn.execute(
             """SELECT p.id,p.name,p.role,p.rank FROM people p JOIN awards a ON a.org=p.org

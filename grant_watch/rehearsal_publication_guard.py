@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import io
 import os
 import re
@@ -21,6 +23,7 @@ from httplib2 import Response
 
 GRANT_USER = "U0BH0ESRJ4W"
 GRANT_APP = "A0BH657R5M2"
+PRESENTATION_VERSION = 2
 
 
 class PublicationHold(RuntimeError):
@@ -95,6 +98,8 @@ class RemoteStamp:
     owner: str
     day: str
     digest: str
+    version: int = 1
+    receipt_digest: str = ""
 
 
 def legacy_day(kind: str, exported: bytes) -> str:
@@ -142,6 +147,7 @@ def verify_stamps(
         and rows[k][0] == stamps[k].provider_id
         for k in ("sheet", "doc", "root")
     )
+    upgrading = False
     for key, stamp in stamps.items():
         recorded = rows.get(key, ("", 0))[0]
         if recorded and (not stamp or stamp.provider_id != recorded):
@@ -166,9 +172,51 @@ def verify_stamps(
             ) from None
         if remote_day > date.fromisoformat(as_of):
             raise PublicationHold(f"A newer {key} is already published.")
+        if stamp.version not in {1, PRESENTATION_VERSION}:
+            raise PublicationHold(f"Unsupported {key} presentation version.")
+        if stamp.owner and stamp.version < PRESENTATION_VERSION:
+            # The V1 Google receipt binds owner, date and remote content digest.
+            # The V1 Slack receipt binds owner and the actual text read back.
+            prior = (
+                stamp.receipt_digest
+                if key == "root"
+                else hashlib.sha256(
+                    json.dumps(
+                        [owner, stamp.day, stamp.digest], ensure_ascii=False
+                    ).encode()
+                ).hexdigest()
+            )
+            if not can_adopt or not stamp.digest or rows[key][1] != prior:
+                raise PublicationHold(
+                    f"The {key} presentation upgrade lacks its exact prior receipt."
+                )
+            upgrading = True
+            continue
         if stamp.owner and (
             not stamp.digest or (stamp.day == as_of and stamp.digest != digests[key])
         ):
             raise PublicationHold(
                 f"The {key} publication digest is missing or differs on the same date."
             )
+    if upgrading:
+        # Pin the entire release target before any upload so a partial migration
+        # cannot resume into a different same-day snapshot, even after a crash.
+        target = hashlib.sha256(
+            json.dumps(dict(digests), sort_keys=True).encode()
+        ).hexdigest()
+        with conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS rehearsal_presentation_upgrade(day TEXT,version INTEGER,digest TEXT NOT NULL,PRIMARY KEY(day,version))"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO rehearsal_presentation_upgrade VALUES(?,?,?)",
+                (as_of, PRESENTATION_VERSION, target),
+            )
+            saved = conn.execute(
+                "SELECT digest FROM rehearsal_presentation_upgrade WHERE day=? AND version=?",
+                (as_of, PRESENTATION_VERSION),
+            ).fetchone()
+            if saved[0] != target:
+                raise PublicationHold(
+                    "The pending same-day presentation upgrade differs from its original snapshot."
+                )

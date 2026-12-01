@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import textwrap
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import date
@@ -32,6 +33,7 @@ from slack_sdk.errors import SlackApiError
 from .google_sheets import _key_path
 from .rehearsal_data import CAMPAIGN_ID
 from . import rehearsal_publication_guard as guard
+from . import rehearsal_slack as weekly
 from .rehearsal_publication_guard import PublicationHold
 
 PLAYGROUND = "C0B02721MNK"
@@ -199,13 +201,20 @@ class Destinations:
     """Verified destinations and reconciliation lookups for one rehearsal."""
 
     def __init__(
-        self, drive: Remote, drive_id: str, slack: Remote, upload_http: Remote
+        self,
+        drive: Remote,
+        drive_id: str,
+        slack: Remote,
+        upload_http: Remote,
+        sheets: Remote = None,
     ) -> None:
         """Require the configured shared drive and Monarch bot workspace before writing."""
         self.drive = drive
         self.drive_id = drive_id
         self.slack = slack
         self.upload_http = upload_http
+        self.sheets = sheets
+        self._last_slack_write = 0.0
         self.owner: str = ""
         self.day: str = ""
         self.digests: dict[str, str] = {}
@@ -264,7 +273,11 @@ class Destinations:
             )
             day = guard.legacy_day(kind, content)
         return guard.RemoteStamp(
-            file["id"], owner, day, properties.get("grantDigest", "")
+            file["id"],
+            owner,
+            day,
+            properties.get("grantDigest", ""),
+            int(properties.get("grantViewVersion", "1")),
         )
 
     def root_stamp(self, known_ts: str) -> guard.RemoteStamp | None:
@@ -304,7 +317,12 @@ class Destinations:
             )
             day = match[1] if match else ""
         return guard.RemoteStamp(
-            ts, payload.get("owner", ""), day, payload.get("digest", "")
+            ts,
+            payload.get("owner", ""),
+            day,
+            payload.get("digest", ""),
+            int(payload.get("version", "1")),
+            _digest([payload.get("owner", ""), msg.get("text", "")]),
         )
 
     def write_file(self, kind: str, data: bytes, file_id: str) -> str:
@@ -313,6 +331,7 @@ class Destinations:
             "grantRehearsal": f"{MARKER}-{kind}",
             "grantOwner": self.owner,
             "grantDay": self.day,
+            "grantViewVersion": str(guard.PRESENTATION_VERSION),
             "grantDigest": self.digests[kind],
         }
         body = {"mimeType": NATIVE[kind], "appProperties": properties}
@@ -377,6 +396,14 @@ class Destinations:
                     and parent == thread
                     and (tagged or message.get("client_msg_id") == unique_id)
                 ):
+                    if message.get("app_id", guard.GRANT_APP) != guard.GRANT_APP or (
+                        self.owner
+                        and metadata.get("event_payload", {}).get("owner")
+                        not in (None, "", self.owner)
+                    ):
+                        raise PublicationHold(
+                            "The message marker belongs to another app or ledger."
+                        )
                     matches.append(str(message["ts"]))
             cursor = str(
                 (response.get("response_metadata") or {}).get("next_cursor") or ""
@@ -388,7 +415,75 @@ class Destinations:
                     )
                 return matches[0] if matches else ""
 
-    def write_message(self, key: str, text: str, ts: str, thread: str) -> str:
+    def awards_tab_id(self, file_id: str) -> int:
+        """Resolve the actual converted Awards tab id rather than assuming its position."""
+        tabs = (
+            self.sheets.spreadsheets()
+            .get(spreadsheetId=file_id, fields="sheets(properties(sheetId,title))")
+            .execute()["sheets"]
+        )
+        ids = [
+            tab["properties"]["sheetId"]
+            for tab in tabs
+            if tab["properties"]["title"] == "Awards"
+        ]
+        if len(ids) != 1:
+            raise PublicationHold("Cannot identify the native Awards tab.")
+        return int(ids[0])
+
+    def verify_message(
+        self, key: str, thread: str, ts: str, day: str, expected: str
+    ) -> None:
+        """Require Grant's exact owner, message key, campaign parent and nonregressing date before edit."""
+        args = dict(
+            channel=PLAYGROUND,
+            latest=ts,
+            oldest=ts,
+            inclusive=True,
+            limit=2,
+            include_all_metadata=True,
+        )
+        resp = (
+            self.slack.conversations_replies(ts=thread, **args)
+            if thread
+            else self.slack.conversations_history(**args)
+        )
+        messages = [m for m in resp["messages"] if m.get("ts") == ts]
+        if len(messages) != 1:
+            raise PublicationHold(
+                "Cannot confirm the weekly campaign message before editing."
+            )
+        m = messages[0]
+        metadata = m.get("metadata", {})
+        payload = metadata.get("event_payload", {})
+        prior_day = payload.get("day", "")
+        if (
+            m.get("user") != self.user_id
+            or m.get("app_id", guard.GRANT_APP) != guard.GRANT_APP
+            or (m.get("thread_ts") or ts) != (thread or ts)
+            or metadata.get("event_type") != "grant_rehearsal"
+            or payload.get("key") != key
+            or payload.get("owner") != self.owner
+            or int(payload.get("version", "0")) != guard.PRESENTATION_VERSION
+            or not prior_day
+            or date.fromisoformat(prior_day) > date.fromisoformat(day)
+            or not payload.get("digest")
+            or (prior_day == day and payload["digest"] != expected)
+        ):
+            raise PublicationHold(
+                "Weekly campaign message ownership, date or digest differs."
+            )
+
+    def write_message(
+        self,
+        key: str,
+        text: str,
+        ts: str,
+        thread: str,
+        *,
+        color: str = "",
+        content_digest: str = "",
+    ) -> str:
         """Update the stable root or post a uniquely marked threaded message."""
         args = dict(
             channel=PLAYGROUND,
@@ -401,10 +496,31 @@ class Destinations:
                     "key": key,
                     "owner": self.owner,
                     "day": self.day,
-                    "digest": self.digests["root"],
+                    "digest": content_digest or self.digests["root"],
+                    "version": str(guard.PRESENTATION_VERSION),
                 },
             },
         )
+        if color:
+            args.update(
+                text="",
+                blocks=[],
+                attachments=[
+                    {
+                        "color": color,
+                        "fallback": text,
+                        "blocks": [
+                            {
+                                "type": "section",
+                                "text": {"type": "mrkdwn", "text": text},
+                            }
+                        ],
+                    }
+                ],
+            )
+        # Slack allows one post per second in a channel. Keep the batch at that pace.
+        time.sleep(max(0, self._last_slack_write + 1.05 - time.monotonic()))
+        self._last_slack_write = time.monotonic()
         if ts:
             result = self.slack.chat_update(ts=ts, **args)
         else:
@@ -443,6 +559,7 @@ def _destinations() -> Destinations:
         drive_id,
         WebClient(token=os.environ["SLACK_BOT_TOKEN"], retry_handlers=[]),
         guard.OneAttemptUpload(credentials),
+        build("sheets", "v4", credentials=credentials, cache_discovery=False),
     )
 
 
@@ -562,11 +679,6 @@ def _sync(
     return remote_id
 
 
-def _safe(value: object) -> str:
-    """Escape Slack control characters, preventing fabricated mentions or links."""
-    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
 def _validate(report: Report) -> None:
     """Accept the simulator report only, with all expected tabs and human-reply fields."""
     if (
@@ -575,6 +687,7 @@ def _validate(report: Report) -> None:
         or set(report.get("tabs", {})) != set(TABS)
     ):
         raise PublicationHold("The rehearsal report or its expected tabs are missing.")
+    weekly.validate(report)
     today = date.fromisoformat(report["as_of"])
     seen: set[str] = set()
     for reply in report["replies"]:
@@ -595,9 +708,19 @@ def _deliver(
     as_of = report["as_of"]
     remote.owner, remote.day = owner, as_of
     remote.digests = {
-        "sheet": _digest(report["tabs"]),
-        "doc": _digest([as_of, report["title"], report["summary"], report["examples"]]),
-        "root": _digest([as_of, report["summary"]]),
+        "sheet": _digest([guard.PRESENTATION_VERSION, report["tabs"]]),
+        "doc": _digest(
+            [
+                guard.PRESENTATION_VERSION,
+                as_of,
+                report["title"],
+                report["summary"],
+                report["examples"],
+            ]
+        ),
+        "root": _digest(
+            [guard.PRESENTATION_VERSION, as_of, report["summary"], report["campaigns"]]
+        ),
     }
     local_root = conn.execute(
         "SELECT provider_id FROM rehearsal_publication WHERE key='root'"
@@ -643,10 +766,23 @@ def _deliver(
         )
     sheet = f"https://docs.google.com/spreadsheets/d/{file_ids['sheet']}/edit"
     doc = f"https://docs.google.com/document/d/{file_ids['doc']}/edit"
-    links = f"<{sheet}|Campaign ledger> · <{doc}|Email examples>"
-    text = (
-        f"*Grant outreach rehearsal · {as_of}*\n\n{_safe(report['summary'])}\n\n{links}"
+    ranges = weekly.links_for_weeks(
+        sheet,
+        remote.awards_tab_id(file_ids["sheet"]),
+        report["tabs"]["Awards"],
+        [c["week"] for c in report["campaigns"]],
     )
+    channel = weekly.CampaignChannel(conn, remote, _sync, MARKER, as_of)
+    parents = channel.cards(report, ranges)
+    campaign_urls = {
+        week: str(
+            remote.slack.chat_getPermalink(channel=PLAYGROUND, message_ts=ts)[
+                "permalink"
+            ]
+        )
+        for week, ts in parents.items()
+    }
+    text = weekly.index_text(report, campaign_urls, sheet, doc)
     root_key = f"{MARKER}:root"
 
     def find_root() -> str:
@@ -662,7 +798,7 @@ def _deliver(
     root = _sync(
         conn,
         "root",
-        _digest([owner, text]),
+        _digest([guard.PRESENTATION_VERSION, owner, text]),
         find=find_root,
         write=lambda ts: remote.write_message(root_key, text, ts, ""),
         discover=True,
@@ -673,43 +809,14 @@ def _deliver(
             "INSERT OR IGNORE INTO rehearsal_publication(key,provider_id) VALUES('bound-owner',?)",
             (owner,),
         )
-    historical = [reply for reply in report["replies"] if reply["date"] < first_day]
-    alerts: list[tuple[str, str]] = []
-    if historical:
-        n = len(historical)
-        alerts.append(
-            (
-                "history",
-                f"*Playground simulation*\n\n{n} earlier human {'reply' if n == 1 else 'replies'} recorded. <{sheet}|View responses>",
-            )
-        )
-    for reply in report["replies"]:
-        if reply["date"] < first_day:
-            continue
-        peer = _safe(reply["contact"])
-        owner = _safe(reply["sender"])
-        alerts.append(
-            (
-                f"reply-{_digest(str(reply['id']))}",
-                f"*Simulated human reply · {_safe(reply['entity'])}*\n\n{peer} replied to {owner}.\n\n{_safe(reply['text'])}\n\n<{sheet}|View responses>",
-            )
-        )
     adopted = bool(
         conn.execute(
             "SELECT 1 FROM rehearsal_publication WHERE key='adopted-root'"
         ).fetchone()
     )
-    for key, message in alerts:
-        marker = f"{MARKER}:{key}"
-        _sync(
-            conn,
-            key,
-            _digest(message),
-            find=lambda m=marker: remote.find_message(m, root),
-            write=lambda ts, m=marker, t=message: remote.write_message(m, t, ts, root),
-            discover=adopted,
-            immutable=True,
-        )
+    alert_count = channel.alerts(
+        report, parents, campaign_urls, root, first_day, adopted
+    )
     return {
         "as_of": as_of,
         "sheet_url": sheet,
@@ -721,7 +828,8 @@ def _deliver(
                 "permalink"
             ]
         ),
-        "thread_alerts": len(alerts),
+        "thread_alerts": alert_count,
+        "campaign_urls": campaign_urls,
     }
 
 

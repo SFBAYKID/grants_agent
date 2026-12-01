@@ -6,6 +6,8 @@ import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
 
+from .rehearsal_projects import fixture_brief
+
 CAMPAIGN_ID = 1196577619
 PROVIDER_ID = 1196577620
 SENDERS = tuple(
@@ -167,6 +169,7 @@ def init_provider(conn: sqlite3.Connection) -> None:
     CREATE TABLE IF NOT EXISTS awards (
       id TEXT PRIMARY KEY, org INTEGER UNIQUE, entity TEXT, sector TEXT, program TEXT, amount INTEGER,
       purpose TEXT, topic TEXT, domain TEXT, published TEXT, applicant TEXT, source TEXT);
+    CREATE TABLE IF NOT EXISTS project_exhibits (org INTEGER PRIMARY KEY,site TEXT,work TEXT,context TEXT,milestone TEXT,comparison_site TEXT);
     CREATE TABLE IF NOT EXISTS people (
       id TEXT PRIMARY KEY, org INTEGER, name TEXT, role TEXT, email TEXT, verdict TEXT, rank INTEGER);
     CREATE INDEX IF NOT EXISTS people_org ON people(org);
@@ -176,6 +179,20 @@ def init_provider(conn: sqlite3.Connection) -> None:
     CREATE TABLE IF NOT EXISTS inbox (
       id TEXT PRIMARY KEY, org INTEGER, day TEXT, kind TEXT, contact TEXT, text TEXT);
     """)
+
+    with conn:
+        add_exhibits(conn)
+
+
+def add_exhibits(conn: sqlite3.Connection) -> None:
+    """Persist project exhibits for previously seeded awards and each newly released batch."""
+    for a in conn.execute(
+        "SELECT a.* FROM awards a LEFT JOIN project_exhibits p USING(org) WHERE p.org IS NULL"
+    ).fetchall():
+        conn.execute(
+            "INSERT INTO project_exhibits VALUES(:org,:site,:work,:context,:milestone,:comparison_site)",
+            {"org": a["org"], **fixture_brief(a)},
+        )
 
 
 def seed(conn: sqlite3.Connection, day: date, initial: bool) -> None:
@@ -238,4 +255,5 @@ def seed(conn: sqlite3.Connection, day: date, initial: bool) -> None:
                     f"https://awards.example/records/{award_id}",
                 ),
             )
+        add_exhibits(conn)
         conn.execute("INSERT INTO registry VALUES(?,?)", (day.isoformat(), volume))

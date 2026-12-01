@@ -6,6 +6,7 @@ import json
 from contextlib import closing
 from pathlib import Path
 
+from .rehearsal_cohorts import cohort_cards
 from .rehearsal_data import CAMPAIGN_ID, SENDERS, connect
 
 
@@ -15,17 +16,20 @@ def build_report(db: Path) -> dict:
         conn.execute("BEGIN")
         if conn.execute("SELECT 1 FROM open_tick").fetchone():
             raise ValueError("Finish the interrupted rehearsal day before publishing.")
+        if not conn.execute("SELECT 1 FROM copy_upgrade WHERE version=2").fetchone():
+            raise ValueError("Finish the rehearsal copy upgrade before publishing.")
         day = conn.execute("SELECT max(day) FROM ticks").fetchone()[0]
         if not day:
             raise ValueError("Run at least one sending weekday before publishing.")
         awards = conn.execute(
-            "SELECT * FROM awards ORDER BY published DESC,org"
+            """SELECT a.*,e.site,e.work,e.context,e.milestone,e.comparison_site FROM awards a LEFT JOIN project_evidence e USING(org) ORDER BY published DESC,org"""
         ).fetchall()
         people = conn.execute("""SELECT c.*,a.entity,a.id AS award FROM contacts c JOIN awards a USING(org)
                                 ORDER BY c.org,rank""").fetchall()
-        steps = conn.execute("""SELECT s.*,a.entity,a.id AS award,a.campaign,a.sender FROM steps s
-                               JOIN awards a USING(org) ORDER BY s.org,s.wave""").fetchall()
-        events = conn.execute("""SELECT r.*,a.entity,a.sender FROM responses r JOIN awards a USING(org)
+        steps = conn.execute("""SELECT s.*,a.entity,a.id AS award,a.campaign,a.sender,(p.org IS NOT NULL) AS edition FROM steps s
+                               JOIN awards a USING(org) LEFT JOIN personalized_steps p ON p.org=s.org AND p.wave=s.wave
+                               ORDER BY CASE WHEN p.org IS NOT NULL AND s.status IN ('Queued','Waiting for prior wave') THEN 0 ELSE 1 END, a.campaign DESC,s.org,s.wave""").fetchall()
+        events = conn.execute("""SELECT r.*,a.entity,a.sender,a.campaign,outcome.cancelled FROM responses r JOIN awards a USING(org) LEFT JOIN response_actions outcome ON outcome.id=r.id
                              ORDER BY day,r.id""").fetchall()
         receipt_count = sum(bool(s["receipt"]) for s in steps)
         new = sum(a["published"] == day for a in awards)
@@ -37,8 +41,13 @@ def build_report(db: Path) -> dict:
                 "SELECT sent,sender,count(*) n FROM steps JOIN awards USING(org) WHERE receipt IS NOT NULL GROUP BY sent,sender"
             )
         )
+        # Prefer a full revised example. Old settled envelopes remain inspectable in the ledger.
+        editions = {}
+        for step in steps:
+            if step["edition"]:
+                editions[step["org"]] = editions.get(step["org"], 0) + 1
         complete = next(
-            (s["org"] for s in steps if s["wave"] == 3 and s["receipt"]),
+            (org for org, n in editions.items() if n == 3),
             steps[0]["org"] if steps else None,
         )
         mix = [
@@ -96,6 +105,7 @@ def build_report(db: Path) -> dict:
             "Receipt",
             "Subject",
             "Email body",
+            "Copy edition",
         ]
         tabs = {
             "Overview": overview,
@@ -114,6 +124,11 @@ def build_report(db: Path) -> dict:
                     "Research date",
                     "Status",
                     "Reason",
+                    "Project site",
+                    "Proposed work",
+                    "Operating detail",
+                    "Planning milestone",
+                    "Comparison site (if specified)",
                 ]
             ]
             + [
@@ -131,6 +146,11 @@ def build_report(db: Path) -> dict:
                     a["researched"] or "",
                     a["status"],
                     a["reason"] or "",
+                    a["site"] or "",
+                    a["work"] or "",
+                    a["context"] or "",
+                    a["milestone"] or "",
+                    a["comparison_site"] or "",
                 ]
                 for a in awards
             ],
@@ -180,6 +200,7 @@ def build_report(db: Path) -> dict:
                     s["receipt"] or "",
                     s["subject"],
                     s["body"],
+                    "Award-specific" if s["edition"] else "Original rehearsal",
                 ]
             )
             if s["org"] == complete:
@@ -225,7 +246,7 @@ def build_report(db: Path) -> dict:
                 r["sender"],
                 r["kind"],
                 r["text"],
-                "Stopped future waves",
+                "No waves to cancel" if r["cancelled"] == 0 else "Stopped future waves",
             ]
             for r in events
         ]
@@ -237,6 +258,7 @@ def build_report(db: Path) -> dict:
                 contact=r["contact"],
                 text=r["text"],
                 date=r["day"],
+                week=r["campaign"],
             )
             for r in events
             if r["kind"] == "human"
@@ -247,6 +269,7 @@ def build_report(db: Path) -> dict:
             title="Grant outreach rehearsal",
             summary=summary,
             tabs=tabs,
-            examples=examples,
+            examples=sorted(examples, key=lambda ex: ex["wave"]),
+            campaigns=cohort_cards(awards, steps, events, day),
             replies=replies,
         )

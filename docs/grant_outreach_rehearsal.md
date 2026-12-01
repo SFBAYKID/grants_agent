@@ -30,7 +30,9 @@ The example advances an initial fictional history to November 30. Subsequent una
 
 On the single designated publisher, run the tick, then run the publisher with `--publish` only on success. It needs the Monarch Grant Exports drive setting, the Grant Sheets service account, and Grant's bot credential for the playground. Pin the campaign's stored `rehearsal_identity.publication_id` to `GRANT_REHEARSAL_PUBLICATION_ID` and its host and resolved database path to `GRANT_REHEARSAL_PUBLISH_AUTHORITY` (`hostname:/absolute/path/campaign.sqlite3`). Preserve the publication receipts during a host move and retire the old publisher. Uncertain creations hold for reconciliation. Retrying a settled date preserves its receipts.
 
-The Google Sheet contains every draft, recipient, copied contact, award source, simulated sending date and exception. The linked Google Doc walks through one organization across all three waves. The bot edits one status card in the playground and adds human reply alerts in its thread. It groups earlier simulated replies on the initial publication.
+The Awards tab records the fictional site, proposed work, operating detail, review milestone and comparison site where one was named. Each wave asks about a different decision: day-to-day operation, department planning, or executive approval. Current drafts appear first in the Wave tabs. Earlier simulated sends and their receipts retain their original text. The Doc previews one organization's award-specific sequence.
+
+The original playground post links to the campaign materials. Each weekly cohort gets its own card. Active campaigns use a green indicator, upcoming campaigns are labeled separately, and completed campaigns use a checkered flag on gray when the last eligible wave settles. The card shows held or stopped organizations separately. Its thread contains spaced wave highlights and human responses. Repeated publication updates the same cards.
 
 ## Live integration boundary
 
