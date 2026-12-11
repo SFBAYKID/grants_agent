@@ -27,6 +27,7 @@ from typing import Any
 from .. import reminders, roster, scoring, territory
 from ..migrations_nudges import NUDGE_SUBJECT_KINDS
 from .drip import PT as BUSINESS_TZ
+from .drip import bulletins_enabled
 
 # How long after the work stalls Grant waits, and how long before it gives up. A
 # nudge about something from three weeks ago is noise, not help.
@@ -219,8 +220,8 @@ def _batch_observed(row: sqlite3.Row) -> dict[str, Any]:
 def _unengaged_cards(conn: sqlite3.Connection, now: datetime) -> list[NudgeCandidate]:
     """Cards that drew no reply, no reaction, and no CRM action.
 
-    EVERY TIER, DELIBERATELY. There is no filter on `posts.kind` or `posts.style`, so
-    a platinum award, a gold award, an RFP and a nugget are all followed up the same
+    Paused bulletins are excluded before limiting the candidate pool.
+    A platinum award, a gold award, an RFP and a nugget are all followed up the same
     way. Chase asked for gold, silver and platinum by name; the honest implementation
     is to chase anything Grant posted a lead card for, because the tier describes how
     good the lead is, not whether silence about it matters.
@@ -250,9 +251,11 @@ def _unengaged_cards(conn: sqlite3.Connection, now: datetime) -> list[NudgeCandi
              LEFT JOIN rich_card_snapshots s ON s.id=p.snapshot_id
              LEFT JOIN funding_events fe ON fe.id=l.current_event_id
             WHERE p.lead_id IS NOT NULL
+              AND (? OR p.kind IS NOT 'bulletin')
               AND {PROACTIVE_SOURCE_PREDICATE}
               AND NOT EXISTS (SELECT 1 FROM engagement e WHERE e.post_id=p.id)
-            ORDER BY p.id DESC LIMIT 60"""
+            ORDER BY p.id DESC LIMIT 60""",
+        (bulletins_enabled(),),
     ).fetchall()
     out: list[NudgeCandidate] = []
     for row in rows:

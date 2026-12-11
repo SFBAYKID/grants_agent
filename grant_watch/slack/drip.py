@@ -107,6 +107,11 @@ DEFAULT_SLOT_START_PT = "10:00"
 DEFAULT_SLOT_END_PT = "11:30"
 
 
+def bulletins_enabled() -> bool:
+    """Require explicit opt-in for automatic Slack bulletins and their reminders."""
+    return os.environ.get("GRANT_PROGRAM_BULLETINS_ENABLED") == "1"
+
+
 def in_window(now_utc: datetime) -> bool:
     """Mon-Fri, from 7:00 Eastern until 17:00 Pacific (Chase 2026-07-19) — the full
     coast-to-coast business day, opening on the East Coast and closing on the West."""
@@ -393,7 +398,7 @@ def pick(
     a date); then a SILVER RFP (soonest deadline). Grants ALWAYS outrank
     RFPs — a district that already won money beats a solicitation, which is a lot of work
     with a low hit rate (so RFPs are silver at best, never surfaced above a grant). A
-    program bulletin is the last resort. The daily cap keeps it to one."""
+    program bulletin is an opt-in last resort. The daily cap keeps it to one."""
     today = today or datetime.now(timezone.utc).date()
     # ONLY AN AWARD UNDER THE CEILING IS PUSHED. `nugget_candidates` is the grade's
     # view (gold = within a year); this card is the one that tags a person, and
@@ -417,6 +422,8 @@ def pick(
     silver_rfps = [r for r in rfps if str(r["lead_grade"]) == "silver"]
     if silver_rfps:
         return "rfp", silver_rfps[0]  # open RFP, soonest deadline
+    if not bulletins_enabled():
+        return None
     bulletins_today = sum(
         1 for p in db.posts_today(conn, channel) if p["kind"] == "bulletin"
     )

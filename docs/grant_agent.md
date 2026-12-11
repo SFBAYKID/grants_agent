@@ -6,11 +6,12 @@ carries the Constitution (`CLAUDE.md`) on its sleeve: **honest, human-in-the-loo
 
 ## What Grant does
 
-1. **Individual proactive alerts.** Grant never posts multi-lead digests. With the rich-card feature
-   OFF (the code default), the existing award/RFP/bulletin ladder is unchanged. Production has the
-   flag ON; the rich path permits at most one fully evidenced school/district award card per weekday,
+1. **Individual proactive alerts.** The daily worker selects awards first, then open RFPs.
+   Program Bulletins and reminders on previous bulletins are paused by default.
+   Set `GRANT_PROGRAM_BULLETINS_ENABLED=1` to resume both.
+   The rich path permits at most one fully evidenced school/district award card per weekday,
    with Block Kit, fresh public contact, typed read-only CRM context, accurate links, exact/unassigned
-   routing, and safe draft/feedback buttons. It never fills the slot with an RFP or bulletin.
+   routing, and safe draft/feedback buttons. The CLI can fall back to the daily worker when no rich card qualifies or its cutoff passes.
 2. **Natural engagement.** A human replies in the alert thread for details, or types `@Grant` followed
    by a question in the configured channel. Replies and reactions feed the reward system; Grant does
    not use slash commands, DMs, or help/status menus.

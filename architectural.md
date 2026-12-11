@@ -396,7 +396,9 @@ closed around:
 - `policy.py` is the pure fail-closed eligibility predicate. Only verified Gold award
   events for NCES-linked districts qualify; precision-safe dates, open spend window,
   completed-run freshness, state/kind provenance, safe links, fresh official contact,
-  and fresh complete CRM state are mandatory. No RFP/bulletin fallback exists.
+  and fresh complete CRM state are mandatory. The CLI can fall back to the daily
+  worker for awards and RFPs. Program Bulletins and follow-ups on earlier bulletins require
+  `GRANT_PROGRAM_BULLETINS_ENABLED=1` (default off).
 - Migrations 14–24 add completed-run confirmation, rich post/snapshot/action/contact
   state, exact Salesforce owner/activity evidence, forward organization-kind evidence, and
   durable paid-enrichment attempts, and one atomic cross-worker daily-slot claim.
