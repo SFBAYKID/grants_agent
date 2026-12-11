@@ -15,6 +15,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 from typing import Any
 
 
@@ -498,6 +500,20 @@ def _card(
         (CHANNEL, when.isoformat()),
     )
     conn.commit()
+
+
+def test_paused_bulletin_has_no_reminders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old bulletin cannot trigger a thread reminder or escalation during a pause."""
+    monkeypatch.delenv("GRANT_PROGRAM_BULLETINS_ENABLED", raising=False)
+    conn = _conn(tmp_path)
+    _card(conn, NOW - timedelta(days=3))
+    conn.execute("UPDATE posts SET kind='bulletin' WHERE id=900")
+    assert not nudges.candidates(conn, NOW)
+    monkeypatch.setenv("GRANT_PROGRAM_BULLETINS_ENABLED", "1")
+    assert nudges.candidates(conn, NOW)
+    conn.close()
 
 
 def test_a_card_follow_up_asks_the_rep_the_card_actually_tagged(

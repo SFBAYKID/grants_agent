@@ -342,19 +342,29 @@ def test_unavailable_salesforce_snapshot_cannot_boost_stale_match(
     assert kind == "nugget" and row["entity_name"] == "Net New District"
 
 
-def test_bulletin_only_when_no_nuggets(tmp_path: Path) -> None:
-    """Verify bulletin only when no nuggets."""
+@pytest.mark.parametrize("source", ["grants.gov", "ca-grants-portal"])
+def test_bulletins_require_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Even forced runs skip eligible program news until explicitly enabled."""
+    monkeypatch.delenv("GRANT_PROGRAM_BULLETINS_ENABLED", raising=False)
     conn = db.connect(tmp_path / "t.db")
     mk_lead(
         conn,
         iid="OPP1",
         entity="DOJ",
         grade=LeadGrade.WATCH,
-        source="grants.gov",
+        source=source,
         amount=None,
         end="2030-08-04",
         title="SVPP FY26",
     )
+    client = SlackClient()
+    for force, dry_run in [(False, False), (True, False), (True, True)]:
+        outcome = drip.run_drip(client, "C1", conn, force=force, dry_run=dry_run)
+        assert outcome == "skip: nothing new worth saying"
+    assert client.calls == 0
+    monkeypatch.setenv("GRANT_PROGRAM_BULLETINS_ENABLED", "1")
     kind, row = drip.pick(conn, "C1")
     assert kind == "bulletin"
 
