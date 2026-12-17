@@ -165,6 +165,18 @@ def deterministic_reply(
     lowered = user_text.lower()
     if removal_request(user_text):
         return REMOVAL_REFUSAL
+    if re.search(
+        r"\b(?:google excel spreadsheet|(?:outreach|campaign|email|wave|grant)[- ](?:google |excel )?(?:tracker|spreadsheet|sheet|log|history)|(?:sheet|spreadsheet|tracker) (?:of |for |with )?(?:the |our )?(?:campaigns?|emails?|outreach|waves?)|(?:what|which) emails (?:have you sent|did you send|are you sending)|sent emails|proposed emails)\b",
+        lowered,
+    ) or re.fullmatch(
+        r"(?:please )?(?:(?:give|send|show) me |where(?:'s| is) |open )?(?:the |our )?google sheets?[?.! ]*",
+        lowered,
+    ):
+        from ..outreach_review import tracker_id
+
+        key = tracker_id()
+        if key:
+            return f"<https://docs.google.com/spreadsheets/d/{key}/edit|Grant outreach tracker> · Wave 1–3 are drafts. Check Sent for receipts."
     if any(pattern.search(lowered) for pattern in _CAPABILITY_PATTERNS):
         return CAPABILITIES_REPLY
     if _REVIEWED_SOURCES_PATTERN.search(lowered):
