@@ -19,6 +19,11 @@ from .migrations_campaign_batch import (
     migration_40_batch_item_inclusion,
 )
 from .migrations_claims import migration_48_lead_claims
+from .migrations_school_email import (
+    migration_50_school_email,
+    migration_51_school_inbox_cursor,
+    migration_52_school_notifications,
+)
 from .migrations_daily_list import migration_49_daily_list
 from .migrations_campaign_preview import migration_28_single_ready_campaign_creation
 from .migrations_campaign_attempts import migration_31_campaign_attempts
@@ -790,6 +795,15 @@ MIGRATIONS: tuple[Migration, ...] = (
         49,
         "what each channel's daily list has already shown, so nothing repeats",
         migration_49_daily_list,
+    ),
+    Migration(
+        50, "native Grant school outreach and approvals", migration_50_school_email
+    ),
+    Migration(51, "school inbox scan progress", migration_51_school_inbox_cursor),
+    Migration(
+        52,
+        "school inbox links and interested replies",
+        migration_52_school_notifications,
     ),
 )
 

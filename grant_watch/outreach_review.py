@@ -85,6 +85,17 @@ def research(
             "SELECT DISTINCT lead_id FROM outreach WHERE lead_id IS NOT NULL"
         )
     }
+    # Manual Gmail receipts predate the native ledger. Do not propose these again.
+    blocked.update({12360, 12364, 11683, 11682})
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='school_sequences'"
+    ).fetchone():
+        blocked.update(
+            r[0]
+            for r in conn.execute(
+                "SELECT lead_id FROM school_sequences WHERE mode='production' AND lead_id IS NOT NULL"
+            )
+        )
     for lead, account in conn.execute(
         """SELECT lead_id,CASE WHEN sobject='Account' THEN record_id ELSE account_id END FROM salesforce_matches"""
     ):

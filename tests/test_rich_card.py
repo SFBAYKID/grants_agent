@@ -221,3 +221,17 @@ def test_untitled_contact_renders_no_dangling_comma() -> None:
 
     titled = card.render(_snapshot(contact_title="IT Director"))
     assert "Contact: Jon Smith, IT Director — jon@montebello.k12.ca.us." in titled.text
+
+
+def test_native_school_research_with_ambiguous_crm() -> None:
+    """A native school card can research exact NCES evidence through the customer-domain list."""
+    rendered = card.render(
+        _snapshot(
+            audience="C0BSDPM2KPB",
+            card_mode="research_needed",
+            sf_lookup_status="ambiguous",
+            official_website_provenance="nces",
+        )
+    )
+    assert "Prepare Grant school outreach" in str(rendered.blocks)
+    assert "confirm before outreach" not in rendered.text

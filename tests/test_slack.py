@@ -153,3 +153,17 @@ def test_bad_lead_reason_lands_in_status_note(tmp_path: Path) -> None:
     row = db.get_lead(conn, lead_id)
     assert row["status"] == "dead"
     assert "software" in row["status_note"]
+
+
+def test_slack_heading_spacing_preserves_drafts_and_frozen_previews() -> None:
+    """Keep the gap after a heading through final formatting and approval chunking."""
+    from grant_watch.presentation import slack_paragraphs
+    from grant_watch.slack.approval_blocks import _split_slack_text
+
+    draft = "```\nSubject:\nSchool funding\n```"
+    text = "*Campaign start*\nFive districts.\n\n" + draft
+    expected = "*Campaign start*\n\nFive districts.\n\n" + draft
+    assert slack_paragraphs(text) == expected
+    assert slack_paragraphs(expected) == expected
+    assert _split_slack_text(expected) == [expected]
+    assert _split_slack_text("a" * 3001) == ["a" * 2800, "a" * 201]

@@ -29,9 +29,10 @@ from slack_sdk import WebClient
 
 from .. import db
 from ..config import configured_channel_ids
+from ..presentation import slack_paragraphs
 from ..spreadsheets import GeneratedArtifact
 from . import nudge_threads, venues
-from .approval_blocks import _crm_action_blocks
+from .approval_blocks import _crm_action_blocks, _split_slack_text
 from .nudge_silence import NON_HUMAN_SUBTYPES
 
 
@@ -96,7 +97,9 @@ def create_app() -> App:
 
     salesforce_actions.register(app)
 
-    from . import proactive_actions
+    from . import proactive_actions, school_actions
+
+    school_actions.register(app)
 
     proactive_actions.register(app)
 
@@ -394,9 +397,13 @@ class _Status:
         self, text: str, extra_blocks: list[dict[str, Any]] | None = None
     ) -> bool:
         """Replace the spinner with the final answer (or post it if the spinner died)."""
+        text = slack_paragraphs(text)
         blocks = None
         if extra_blocks:
-            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+            blocks = [
+                {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
+                for chunk in _split_slack_text(text)
+            ]
             blocks.extend(extra_blocks)
         if self.ts:
             try:
@@ -434,6 +441,16 @@ def _handle_drip_thread(
     user = event["user"]
     text = re.sub(r"<@[^>]+>", "", event.get("text") or "").strip()
     db.record_engagement(conn, int(post["id"]), user, "reply")
+    if text.casefold().rstrip(".!?") == "prepare school outreach":
+        from .. import roster, school_outreach
+
+        if workspace != "T01DFJLFKE3" or not roster.email_for_slack(user):
+            return False
+        message = school_outreach.slack_preview(
+            conn, int(post["lead_id"] or 0), event["channel"]
+        )
+        delivered = say(text=message, thread_ts=post["ts"])
+        return bool(delivered)
     frozen = None
     if post["snapshot_id"]:
         from ..campaign import snapshot as rich_snapshot
@@ -442,7 +459,9 @@ def _handle_drip_thread(
         row = rich_snapshot.lead_context(frozen) if frozen is not None else None
     else:
         row = db.get_lead(conn, int(post["lead_id"])) if post["lead_id"] else None
-    context = _thread_history(client, event["channel"], post["ts"])
+    context = _thread_history(
+        client, event["channel"], post["ts"], exclude_ts=event.get("ts")
+    )
     status = _Status(client, event["channel"], post["ts"])
     status.start()
     try:
@@ -569,6 +588,11 @@ def _request_outreach(
     from .. import persequor_client
     from . import persequor as draft_templates
 
+    from .. import school_outreach
+
+    if school_outreach.native_lead(row, channel):
+        return school_outreach.request_native(conn, int(row["id"]), channel, user)
+
     send_as = persequor_client.rep_email_for(user)
     if send_as is None:
         return (
@@ -680,7 +704,7 @@ def _converse_general(
         # A DM with no thread still HAS history — its own — so the one venue where
         # people type consecutive sentences is not the one venue Grant forgets.
         context = (
-            _thread_history(client, channel, thread_ts)
+            _thread_history(client, channel, thread_ts, exclude_ts=request_token)
             if thread_ts or venues.is_dm_channel(channel)
             else []
         )
@@ -798,13 +822,15 @@ def _remember_from(
         from anthropic import Anthropic
 
         from .. import user_memory
-        from ..llm import anthropic_client_options
+        from ..llm import anthropic_client_options, request as model_request
 
         client = Anthropic(**anthropic_client_options())
 
         def ask_model(prompt: str) -> str:
             """One cheap pass over a single message."""
-            reply = client.messages.create(
+            reply = model_request(
+                client,
+                "memory",
                 model="claude-haiku-4-5-20251001",
                 max_tokens=400,
                 messages=[{"role": "user", "content": prompt}],
@@ -883,9 +909,11 @@ def _thread_reply(
 ) -> None:
     """Reply in the thread under the message containing an interactive button."""
     msg = body["message"]
-    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}] + (
-        extra_blocks or []
-    )
+    text = slack_paragraphs(text)
+    blocks = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
+        for chunk in _split_slack_text(text)
+    ] + (extra_blocks or [])
     client.chat_postMessage(
         channel=body["channel"]["id"],
         thread_ts=msg.get("thread_ts") or msg["ts"],

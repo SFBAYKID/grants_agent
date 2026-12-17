@@ -75,6 +75,7 @@ class FakeBoltApp:
         self.client = FakeSlackClient()
         self.events: dict[str, Callable[..., None]] = {}
         self.actions: dict[str, Callable[..., None]] = {}
+        self.views: dict[str, Callable[..., None]] = {}
         FakeBoltApp.latest = self
 
     def event(self, name: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
@@ -83,6 +84,16 @@ class FakeBoltApp:
         def register(handler: Callable[..., None]) -> Callable[..., None]:
             """Store and return the decorated callback."""
             self.events[name] = handler
+            return handler
+
+        return register
+
+    def view(self, name: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
+        """Capture a modal submission under its own callback ID."""
+
+        def register(handler: Callable[..., None]) -> Callable[..., None]:
+            """Return the registered handler as Bolt does."""
+            self.views[name] = handler
             return handler
 
         return register

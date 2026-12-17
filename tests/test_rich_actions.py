@@ -391,3 +391,45 @@ def test_closed_spend_window_blocks_click_even_when_contact_is_fresh(
     )
     assert result.state == "blocked_expired"
     assert conn.execute("SELECT COUNT(*) FROM outreach").fetchone()[0] == 0
+
+
+def test_native_district_action_skips_legacy_crm_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live native-channel click checks the frozen award and delegates to fresh school research."""
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from grant_watch import school_outreach
+    from grant_watch.campaign import snapshot as snapshots
+
+    conn, post = _posted_research(tmp_path / "grant.db")
+    snapshot = snapshots.load(conn, str(post["snapshot_id"]))
+    assert snapshot is not None
+    native = replace(
+        snapshot,
+        draft=replace(
+            snapshot.draft,
+            audience=school_outreach.PRODUCTION,
+            official_website_provenance="nces",
+        ),
+    )
+    with conn:
+        conn.execute(
+            "UPDATE posts SET channel=? WHERE id=?",
+            (school_outreach.PRODUCTION, post["id"]),
+        )
+    monkeypatch.setattr(actions, "load", Mock(return_value=native))
+    request = Mock(return_value="Queued.")
+    monkeypatch.setattr(school_outreach, "request_native", request)
+    kwargs = dict(_kwargs(post), channel=school_outreach.PRODUCTION)
+    result = actions.request_draft(conn, native.id, now=READY, **kwargs)
+    assert result.state == "native_school"
+    request.assert_called_once_with(
+        conn, native.draft.lead_id, school_outreach.PRODUCTION, kwargs["requester"]
+    )
+    expired = actions.request_draft(
+        conn, native.id, now=datetime(2027, 1, 1, tzinfo=timezone.utc), **kwargs
+    )
+    assert expired.state == "blocked_expired"
+    assert request.call_count == 1

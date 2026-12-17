@@ -221,14 +221,30 @@ def readonly_soql(query: str) -> tuple[list[dict[str, Any]], str]:
     """
     token, instance_url = _auth()
     body = _readonly_get("query", {"q": query}, token, instance_url)
-    records: list[dict[str, Any]] = list(body.get("records") or [])
-    while not bool(body.get("done", True)):
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    while True:
+        page = body.get("records")
+        if (
+            not isinstance(page, list)
+            or not all(isinstance(r, dict) for r in page)
+            or type(body.get("done")) is not bool
+        ):
+            raise RuntimeError("Salesforce returned an incomplete query page")
+        records.extend(page)
+        if body["done"]:
+            break
         next_url = str(body.get("nextRecordsUrl") or "")
-        prefix = f"/services/data/{API_VERSION}/"
-        if not next_url.startswith(prefix):
+        prefix = f"/services/data/{API_VERSION}/query/"
+        if not next_url.startswith(prefix) or next_url in seen:
             raise RuntimeError("Salesforce returned an invalid pagination URL")
-        body = _readonly_get(next_url.removeprefix(prefix), {}, token, instance_url)
-        records.extend(body.get("records") or [])
+        seen.add(next_url)
+        body = _readonly_get(
+            next_url.removeprefix(f"/services/data/{API_VERSION}/"),
+            {},
+            token,
+            instance_url,
+        )
     return records, instance_url
 
 

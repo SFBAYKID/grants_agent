@@ -25,7 +25,7 @@ from typing import Any  # Anthropic tool-use response payloads are runtime-shape
 
 from anthropic import Anthropic
 
-from ..llm import anthropic_client_options
+from ..llm import anthropic_client_options, request, rolling_messages, stable_cache
 from ..presentation import display_entity_name
 from ..spreadsheets import GeneratedArtifact
 from . import tools
@@ -185,18 +185,9 @@ def _sentence_end(text: str) -> int:
     return best
 
 
-# THE SAME 11,000 TOKENS ON EVERY SINGLE CALL. The system prompt is ~6,200 tokens and
-# the tool schemas ~5,000, and both are byte-identical every time — re-sent and
-# re-billed on every message from every rep, and on every turn of the tool loop.
-#
-# Anthropic caches a prefix marked with `cache_control`, so the second and subsequent
-# calls within the cache window read it instead of reprocessing it. The marker goes on
-# the LAST element of each cacheable block, because it caches everything UP TO that
-# point: one marker on the final tool covers the whole tool array.
-#
-# Ordering matters and is fixed by the API: tools are prefixed before system, which is
-# prefixed before messages. Anything appended AFTER the marker is uncached, which is
-# why the per-turn conversation goes in `messages` and never into `system`.
+# Tools precede system instructions in the provider prefix. Keep both stable
+# across people and rounds. Only the current tool transcript receives a short
+# rolling breakpoint. Usage counters report actual writes and hits.
 
 
 def _cached_system(memory: str = "") -> list[dict[str, Any]]:
@@ -211,7 +202,7 @@ def _cached_system(memory: str = "") -> list[dict[str, Any]]:
         {
             "type": "text",
             "text": _SYSTEM,
-            "cache_control": {"type": "ephemeral"},
+            "cache_control": stable_cache(),
         }
     ]
     if memory:
@@ -248,7 +239,7 @@ def _cached_tools() -> list[dict[str, Any]]:
     """
     schemas = [dict(schema) for schema in tools.TOOL_SCHEMAS]
     if schemas:
-        schemas[-1] = {**schemas[-1], "cache_control": {"type": "ephemeral"}}
+        schemas[-1] = {**schemas[-1], "cache_control": stable_cache()}
     return schemas
 
 
@@ -696,29 +687,40 @@ def respond(
     single_execution_cache: dict[str, str] = {}
     fetched_pages = 0  # any page reached the context (drives the end-of-turn break)
     paid_fetches = 0  # scrapes actually billed (drives MAX_FETCHES_PER_TURN)
-    model = os.environ.get("GRANT_MODEL", DEFAULT_MODEL)
+    model = os.environ.get("GRANT_MODEL", "").strip() or DEFAULT_MODEL
     search_confirmed = _search_plan_confirmed(user_text, thread_context)
     recent_scope = recent_award_scope(user_text, thread_context)
     recent_disclosure = ""
     if recent_scope:
         messages[0]["content"] += "\n\nSearch constraint: " + recent_scope.disclosure
 
+    system = _cached_system(remembered)
+    schemas = _cached_tools()
+    empty_retried = False
     try:
         for turn_index in range(MAX_TOOL_TURNS):
             say("Thinking")
-            msg = client.messages.create(
+            msg = request(
+                client,
+                "conversation",
                 model=model,
                 max_tokens=3000,
-                system=_cached_system(remembered),
-                tools=_cached_tools(),
-                messages=messages,
+                system=system,
+                tools=schemas,
+                messages=rolling_messages(messages),
             )
             if msg.stop_reason != "tool_use":
                 raw = "".join(b.text for b in msg.content if b.type == "text")
-                if not raw.strip() and turn_index < MAX_TOOL_TURNS - 1:
+                if (
+                    not raw.strip()
+                    and not empty_retried
+                    and turn_index < MAX_TOOL_TURNS - 1
+                ):
+                    empty_retried = True
                     # A transient empty model turn is not a human-facing answer. Give
                     # the same model one bounded chance to satisfy its JSON contract.
-                    messages.append({"role": "assistant", "content": msg.content})
+                    if msg.content:
+                        messages.append({"role": "assistant", "content": msg.content})
                     messages.append(
                         {
                             "role": "user",
@@ -744,6 +746,7 @@ def respond(
                 return disclose_recent_search(out, recent_disclosure)
             # Execute every tool call in this turn and feed results back.
             messages.append({"role": "assistant", "content": msg.content})
+            previous_count = len(tool_result_cache)
             results = []
             for block in msg.content:
                 if block.type != "tool_use":
@@ -786,7 +789,7 @@ def respond(
                 # Server-side breadcrumb (bot.log): without it a failed turn leaves
                 # no record of which tools ran — proven undiagnosable live.
                 print(
-                    f"[tool-turn {turn_index}] {cache_key[:300]}",
+                    f"[tool-turn {turn_index}] {block.name}",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -838,9 +841,14 @@ def respond(
                         files.append(artifact)
                     text, actions = _extract_pending_actions(text)
                     pending_actions.extend(actions)
-                    tool_result_cache[cache_key] = text
+                    # Prior evidence is still in this transcript. A reference also
+                    # satisfies the new tool_use_id without duplicating a long result.
+                    reference = (
+                        f"Already answered. Use the earlier result for {block.id}."
+                    )
+                    tool_result_cache[cache_key] = reference
                     if single_execution_key:
-                        single_execution_cache[single_execution_key] = text
+                        single_execution_cache[single_execution_key] = reference
                 if block.name == "fetch_url":
                     fetched_pages += 1
                 results.append(
@@ -856,6 +864,9 @@ def respond(
                     }
                 )
             messages.append({"role": "user", "content": results})
+            if len(tool_result_cache) == previous_count:
+                # Every tool was already answered. Finish without another planning round.
+                break
             if fetched_pages:
                 # A fetched page is text a stranger wrote. Ending the loop here means
                 # nothing inside it can reach another tool — an injected "now create a
@@ -883,10 +894,14 @@ def respond(
                 ),
             }
         )
-        msg = client.messages.create(
+        msg = request(
+            client,
+            "summary",
             model=model,
             max_tokens=3000,
-            system=_cached_system(remembered),
+            system=system,
+            tools=schemas,
+            tool_choice={"type": "none"},
             messages=messages,
         )
         raw = "".join(b.text for b in msg.content if b.type == "text")

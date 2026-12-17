@@ -160,6 +160,33 @@ def _event_date_label(event_type: str) -> str:
     )
 
 
+def native_school_card(draft: SnapshotDraft) -> bool:
+    """Identify a school card in a Grant outreach venue."""
+    from ..school_outreach import PLAYGROUND, PRODUCTION
+
+    return draft.entity_kind in {"school", "school_district"} and draft.audience in {
+        PLAYGROUND,
+        PRODUCTION,
+    }
+
+
+def _needs_legacy_review(draft: SnapshotDraft) -> bool:
+    """An exact school website permits fresh native research despite an ambiguous CRM name."""
+    return draft.card_mode == "research_needed" and not (
+        native_school_card(draft)
+        and is_website_ownership_proven(draft.official_website_provenance)
+    )
+
+
+def _draft_button_label(draft: SnapshotDraft) -> str:
+    """Show the actual agent responsible for this award and channel."""
+    return (
+        "Prepare Grant school outreach"
+        if native_school_card(draft)
+        else "Ask Persequor to draft"
+    )
+
+
 def fallback_text(draft: SnapshotDraft, today: date | None = None) -> str:
     """Create complete screen-reader/notification text from deterministic facts."""
     tier = draft.tier.upper()
@@ -191,8 +218,8 @@ def fallback_text(draft: SnapshotDraft, today: date | None = None) -> str:
     # A research card offers no action at all; only a draft-ready card does.
     actions = (
         f"{_research_note(draft)} — confirm before outreach."
-        if draft.card_mode == "research_needed"
-        else "Actions: Ask Persequor to draft."
+        if _needs_legacy_review(draft)
+        else f"Actions: {_draft_button_label(draft)}."
     )
     # Humanized to match the card face, so the lock-screen text and the rendered blocks
     # name the same organization the same way.
@@ -220,7 +247,7 @@ def _link(url: str, label: str) -> str:
 def render(snapshot: FrozenSnapshot, today: date | None = None) -> RenderedCard:
     """Render the frozen snapshot as controlled Block Kit plus accessible text."""
     draft = snapshot.draft
-    research = draft.card_mode == "research_needed"
+    research = _needs_legacy_review(draft)
     # Name the routing reason honestly: a Salesforce owner is a relationship; a
     # territory owner is not. A research-needed card only ever routes by territory.
     # No owner → NO routing block at all (Chase 2026-08-05: a card without a mapped
@@ -361,7 +388,7 @@ def render(snapshot: FrozenSnapshot, today: date | None = None) -> RenderedCard:
             {
                 "type": "button",
                 "action_id": "rich_persequor_draft",
-                "text": {"type": "plain_text", "text": "Ask Persequor to draft"},
+                "text": {"type": "plain_text", "text": _draft_button_label(draft)},
                 "value": snapshot.id,
             }
         )

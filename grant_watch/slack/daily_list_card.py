@@ -109,7 +109,7 @@ def card(row: sqlite3.Row, today: date, index: int, total: int) -> list[dict]:
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"{heading}\n{facts}{record}\n_{index} of {total}_",
+                "text": f"{heading}\n\n{facts}{record}\n_{index} of {total}_",
             },
         }
     ]

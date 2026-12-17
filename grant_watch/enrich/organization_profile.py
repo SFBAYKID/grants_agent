@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from anthropic import Anthropic
 
-from ..llm import anthropic_client_options
+from ..llm import anthropic_client_options, extract_text
 from . import evidence
 from .finder import (
     MODEL,
@@ -157,10 +157,7 @@ def _extract_org(page_text: str, entity: str, source_url: str) -> dict[str, str]
         '"street": "...", "city": "...", "state": "...", "postal_code": "..."}\n\n'
         f"PAGE ({source_url}):\n{page_text[:24000]}"
     )
-    msg = client.messages.create(
-        model=MODEL, max_tokens=300, messages=[{"role": "user", "content": prompt}]
-    )
-    raw = "".join(b.text for b in msg.content if b.type == "text").strip()
+    raw = extract_text(client, "organization", MODEL, 300, prompt)
     try:
         return dict(json.loads(raw[raw.index("{") : raw.rindex("}") + 1]))
     except (ValueError, json.JSONDecodeError):

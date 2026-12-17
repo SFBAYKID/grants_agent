@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 from anthropic import Anthropic
 
-from ..llm import anthropic_client_options
+from ..llm import anthropic_client_options, extract_text
 from ..state_codes import normalize_state_code, state_name
 from . import evidence, firecrawl_gateway
 
@@ -512,10 +512,7 @@ def _extract(page_text: str, entity: str, source_url: str) -> ContactCandidate |
         f'"email": "...", "phone": "..."}} or null.\n\n'
         f"PAGE ({source_url}):\n{page_text[:24000]}"
     )
-    msg = client.messages.create(
-        model=MODEL, max_tokens=300, messages=[{"role": "user", "content": prompt}]
-    )
-    raw = "".join(b.text for b in msg.content if b.type == "text").strip()
+    raw = extract_text(client, "contact", MODEL, 300, prompt)
     if raw.lower().startswith("null"):
         return None
     try:

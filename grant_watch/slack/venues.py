@@ -161,7 +161,13 @@ def _should_warn_unknown_sender(channel: object, slack_user_id: object) -> bool:
 
 
 # ------------------------------------------------------------------- what was said
-def thread_history(client: WebClient, channel: str, thread_ts: str | None) -> list[str]:
+def thread_history(
+    client: WebClient,
+    channel: str,
+    thread_ts: str | None,
+    *,
+    exclude_ts: str | None = None,
+) -> list[str]:
     """Recent turns as 'Grant: ...' / 'rep: ...' lines, so the offer→confirm flow
     works (Grant remembers it just offered Persequor). Failure -> no context, never
     a crash.
@@ -212,6 +218,9 @@ def thread_history(client: WebClient, channel: str, thread_ts: str | None) -> li
         return []
     lines: list[str] = []
     for m in messages:
+        # The triggering event already arrives separately as the current user request.
+        if exclude_ts and m.get("ts") == exclude_ts:
+            continue
         who = "Grant" if m.get("bot_id") or m.get("app_id") else "rep"
         txt = re.sub(r"<@[^>]+>", "", m.get("text") or "").strip()
         if txt:

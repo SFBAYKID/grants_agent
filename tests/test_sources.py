@@ -434,3 +434,32 @@ def test_webs_extracts_a_security_row() -> None:
     assert len(items) == 1
     assert items[0].item_id == "2026-123"
     assert items[0].raw["matched_keyword"].lower() == "security"
+
+
+@pytest.mark.parametrize(
+    "url,accepted",
+    [
+        ("https://data.ca.gov/a.csv", True),
+        ("https://publish.data.ca.gov/b.csv", True),
+        ("https://publish.data.ca.gov.example.org/b.csv", False),
+        ("https://publish.data.ca.gov@example.org/b.csv", False),
+        ("http://publish.data.ca.gov/b.csv", False),
+    ],
+)
+def test_ca_csv_hosts(
+    monkeypatch: pytest.MonkeyPatch, url: str, accepted: bool
+) -> None:
+    """Only the two exact California HTTPS origins may supply a CSV."""
+    from unittest.mock import Mock
+
+    response = Mock()
+    response.json.return_value = {
+        "success": True,
+        "result": {"resources": [{"format": "CSV", "url": url}]},
+    }
+    monkeypatch.setattr(ca_grants, "polite_get", Mock(return_value=response))
+    if accepted:
+        assert ca_grants._csv_resource_url("example") == url
+    else:
+        with pytest.raises(ValueError, match="no official CSV"):
+            ca_grants._csv_resource_url("example")

@@ -79,15 +79,17 @@ def _crm_action_blocks(actions: list[dict[str, str]]) -> list[dict[str, Any]]:
 
 def _split_slack_text(value: str, cap: int = 2_800) -> list[str]:
     """Split long frozen previews at line boundaries under Slack's section limit."""
+    if cap < 1:
+        raise ValueError("Slack section size must be positive")
     chunks: list[str] = []
-    current = ""
-    for line in value.splitlines() or [value]:
-        candidate = f"{current}\n{line}".strip() if current else line
-        if current and len(candidate) > cap:
-            chunks.append(current)
-            current = line
+    while len(value) > cap:
+        boundary = value.rfind("\n", 0, cap + 1)
+        if boundary > 0:
+            chunks.append(value[:boundary])
+            value = value[boundary + 1 :]
         else:
-            current = candidate
-    if current:
-        chunks.append(current)
+            chunks.append(value[:cap])
+            value = value[cap:]
+    if value:
+        chunks.append(value)
     return chunks or [""]

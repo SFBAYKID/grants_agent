@@ -239,7 +239,7 @@ def _csv_resource_url(package_id: str) -> str:
             continue
         if str(candidate.get("format") or "").upper() == "CSV":
             url = str(candidate.get("url") or "").strip()
-            if url.startswith("https://data.ca.gov/"):
+            if url.startswith(("https://data.ca.gov/", "https://publish.data.ca.gov/")):
                 return url
     raise ValueError(f"California package {package_id} has no official CSV")
 

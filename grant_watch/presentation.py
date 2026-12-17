@@ -176,6 +176,19 @@ def for_model(text: str) -> str:
     return text.replace(MODEL_NOTE_OPEN, "").replace(MODEL_NOTE_CLOSE, "")
 
 
+def slack_paragraphs(text: str) -> str:
+    """Separate standalone Slack headings from their body, preserving fenced drafts."""
+    parts = text.split("```")
+    for index in range(0, len(parts), 2):
+        parts[index] = re.sub(
+            r"^(\*[^*\n]+\*:?|[\w][^\n]{0,100}:)\n(?=[^\s\n])",
+            r"\1\n\n",
+            parts[index],
+            flags=re.MULTILINE,
+        )
+    return "```".join(parts)
+
+
 def for_human(text: str) -> str:
     """Tool text safe to show a person verbatim: guidance removed entirely.
 
@@ -183,7 +196,7 @@ def for_human(text: str) -> str:
     the reminder worker. Anything that reaches a rep unmediated must come through
     here.
     """
-    return _MODEL_NOTE_RE.sub("", text).replace("  ", " ").strip()
+    return slack_paragraphs(_MODEL_NOTE_RE.sub("", text).replace("  ", " ").strip())
 
 
 def award_age_phrase(value: object, today: date | None = None) -> str:

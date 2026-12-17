@@ -188,6 +188,9 @@ def test_versioned_migrations_and_backfill_suppression(tmp_path: Path) -> None:
         47,
         48,
         49,
+        50,
+        51,
+        52,
     ]
     crm_tables = {
         row[0]

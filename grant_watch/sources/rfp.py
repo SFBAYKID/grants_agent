@@ -25,7 +25,7 @@ from datetime import date
 
 from anthropic import Anthropic
 
-from ..llm import anthropic_client_options
+from ..llm import anthropic_client_options, extract_text
 from ..models import RawItem
 from ..enrich.finder import MODEL, SourceUnreachable, _scrape, _search
 from . import rfp_parse
@@ -76,10 +76,7 @@ def _extract_rfp(page_text: str, url: str) -> dict[str, str]:
         '"portal":"..."} or null.\n\n'
         f"PAGE ({url}):\n{page_text[:24000]}"
     )
-    message = client.messages.create(
-        model=MODEL, max_tokens=400, messages=[{"role": "user", "content": prompt}]
-    )
-    raw = "".join(b.text for b in message.content if b.type == "text").strip()
+    raw = extract_text(client, "rfp", MODEL, 400, prompt)
     if raw.lower().startswith("null"):
         return {}
     try:

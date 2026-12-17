@@ -272,7 +272,7 @@ def test_tool_budget_exhaustion_forces_final_no_tools_answer(
         def create(self, **kwargs: object) -> object:
             """Return tool_use whenever tools are offered; else final JSON."""
             self.calls += 1
-            if "tools" in kwargs:
+            if kwargs.get("tool_choice") != {"type": "none"}:
                 block = SimpleNamespace(
                     type="tool_use",
                     name="lead_stats",
@@ -280,6 +280,7 @@ def test_tool_budget_exhaustion_forces_final_no_tools_answer(
                     id=f"tool-{self.calls}",
                 )
                 return SimpleNamespace(stop_reason="tool_use", content=[block])
+            assert kwargs["tools"] == conversation._cached_tools()
             FakeMessages.finalizer_seen = True
             return SimpleNamespace(
                 stop_reason="end_turn",

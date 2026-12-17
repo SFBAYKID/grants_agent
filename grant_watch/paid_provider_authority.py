@@ -22,7 +22,7 @@ MODE_ENV: Final = "GRANT_PAID_PROVIDER_MODE"
 AUTHORITY_FILE_ENV: Final = "GRANT_PAID_PROVIDER_AUTHORITY_FILE"
 AUTHORITY_SCHEMA_VERSION: Final = 1
 _IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,127}")
-_PROVIDERS = frozenset({"firecrawl", "zoominfo"})
+_PROVIDERS = frozenset({"firecrawl", "zoominfo", "neverbounce"})
 
 
 class PaidProviderAuthorityError(RuntimeError):
@@ -133,6 +133,7 @@ def configuration_issues(values: Mapping[str, str]) -> list[str]:
     mode = str(values.get(MODE_ENV, "disabled")).strip().lower() or "disabled"
     credentials = {
         "firecrawl": bool(str(values.get("FIRECRAWL_API_KEY", "")).strip()),
+        "neverbounce": bool(str(values.get("GRANT_NEVERBOUNCE_API_KEY", "")).strip()),
         "zoominfo": bool(
             str(values.get("ZOOMINFO_CLIENT_ID", "")).strip()
             or str(values.get("ZOOMINFO_CLIENT_SECRET", "")).strip()
@@ -161,24 +162,22 @@ def configuration_issues(values: Mapping[str, str]) -> list[str]:
         providers = [provider for provider, present in credentials.items() if present]
         # Validate the base file even before a credential is installed. A malformed
         # capability must never become latent authority waiting for an env copy.
-        providers_to_check = providers or ["firecrawl"]
-        try:
-            load_binding(providers_to_check[0], values)
-        except PaidProviderAuthorityError as exc:
-            if providers:
-                issues.append(str(exc))
-            else:
-                # A file may intentionally authorize only ZoomInfo. Try the other
-                # reviewed provider before declaring the base capability malformed.
+        if providers:
+            for provider in providers:
                 try:
-                    load_binding("zoominfo", values)
-                except PaidProviderAuthorityError:
+                    load_binding(provider, values)
+                except PaidProviderAuthorityError as exc:
                     issues.append(str(exc))
-        for provider in providers[1:]:
-            try:
-                load_binding(provider, values)
-            except PaidProviderAuthorityError as exc:
-                issues.append(str(exc))
+        else:
+            # Bootstrap can validate a capability before installing any credential.
+            for provider in sorted(_PROVIDERS):
+                try:
+                    load_binding(provider, values)
+                    break
+                except PaidProviderAuthorityError as exc:
+                    reason = str(exc)
+            else:
+                issues.append(reason)
     return issues
 
 

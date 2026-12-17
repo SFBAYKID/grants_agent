@@ -174,6 +174,27 @@ def request_draft(
         requester=requester,
         requester_is_member=requester_is_member,
     )
+    from . import card
+
+    if card.native_school_card(snapshot.draft):
+        from .. import school_outreach
+        from .policy import is_website_ownership_proven
+
+        draft = snapshot.draft
+        lead = db.get_lead(conn, draft.lead_id)
+        if (
+            not is_website_ownership_proven(draft.official_website_provenance)
+            or lead is None
+            or lead["current_event_id"] != draft.event_id
+            or datetime.fromisoformat(draft.expires_at) <= at
+        ):
+            return ActionResult(
+                "blocked_expired", "This school award needs a fresh review."
+            )
+        return ActionResult(
+            "native_school",
+            school_outreach.request_native(conn, draft.lead_id, channel, requester),
+        )
     if snapshot.draft.card_mode == "research_needed":
         # A research-needed card never renders this button, but refuse defensively in
         # case a stale/forged action fires: no draft while the CRM match is ambiguous.

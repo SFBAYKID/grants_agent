@@ -21,9 +21,12 @@ def test_review(tmp_path: Path) -> None:
             "E School",
             "F School",
             "G School",
+            "Manual Pilot School",
         ],
         1,
     ):
+        if name == "Manual Pilot School":
+            i = 11683
         conn.execute(
             """INSERT INTO leads(id,source,source_item_id,entity_name,state,program,status,current_event_id)
             VALUES (?,'usaspending',?,?,'CA','NSGP','new',NULL)""",
@@ -45,7 +48,12 @@ def test_review(tmp_path: Path) -> None:
     data = review.report(conn, rows, today, {}, 1)
     assert [len(x) for x in data] == [5, 4, 4, 4, 2, 2]
     assert data[3][2][2] == "Operations lead, Department head"
-    assert "Not connected" in data[4][0][1]
+    # Only show the disconnected banner when the corresponding migration is missing.
+    tables = {
+        r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    for idx, table in ((4, "school_steps"), (5, "school_notifications")):
+        assert ("Not connected" in data[idx][0][1]) == (table not in tables)
     prev = {r[6]: r[5] for r in data[1][2:]}
     assert review.report(conn, rows, today, prev, 1) == data
     assert len(review.report(conn, rows, date(2026, 12, 18), prev, 1)[1]) == 5

@@ -10,7 +10,7 @@ to change, while the commands left behind in `cli.py` are the data pipeline.
 from __future__ import annotations
 
 from . import db
-from .llm import anthropic_client_options
+from .llm import anthropic_client_options, request as model_request
 
 
 def cmd_fill_contacts(
@@ -144,7 +144,9 @@ def cmd_scan_threads(channel: str, dry_run: bool) -> int:
 
     def ask_model(prompt: str) -> str:
         """One cheap classification pass over a single thread."""
-        reply = client.messages.create(
+        reply = model_request(
+            client,
+            "thread_scan",
             model="claude-haiku-4-5-20251001",
             max_tokens=900,
             messages=[{"role": "user", "content": prompt}],
