@@ -16,6 +16,7 @@ from slack_sdk import WebClient
 
 from . import (
     db,
+    grant_feed,
     school_drip as drip,
     school_gmail as gmail,
     school_notifications as notices,
@@ -37,6 +38,19 @@ def suppression(
     conn: sqlite3.Connection, seq: sqlite3.Row, addresses: list[str], now: datetime
 ) -> None:
     """Honor permanent Grant blocks and a fresh Monarch-wide suppression/history export."""
+    if os.getenv(grant_feed.ENV):
+        feed = grant_feed.load(now)
+        if grant_feed.blocked(feed, addresses) or any(
+            conn.execute(
+                "SELECT 1 FROM school_suppressions WHERE address=?", (address,)
+            ).fetchone()
+            for address in addresses
+        ):
+            raise prospects.ResearchHold(
+                "A customer, opt-out, bounce or prior outreach blocks this sequence."
+            )
+        if not os.getenv("GRANT_SCHOOL_SUPPRESSION_PATH"):
+            return
     data = json.loads(Path(os.environ["GRANT_SCHOOL_SUPPRESSION_PATH"]).read_text())
     stamp = datetime.fromisoformat(data["checked_at"])
     if stamp.tzinfo is None or not timedelta(0) <= now - stamp <= timedelta(hours=1):

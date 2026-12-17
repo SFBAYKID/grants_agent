@@ -7,13 +7,23 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import school_customer_domains, school_drip, school_fleet, school_gmail
+from . import (
+    grant_feed,
+    school_customer_domains,
+    school_drip,
+    school_fleet,
+    school_gmail,
+)
 from .enrich import neverbounce
 from .paid_provider_authority import _private_file
 
 
 def suppression_ready(now: datetime) -> None:
     """Reject stale or incomplete shared outreach history."""
+    if os.getenv(grant_feed.ENV):
+        grant_feed.load(now)
+        if not os.getenv("GRANT_SCHOOL_SUPPRESSION_PATH"):
+            return
     path = Path(os.environ["GRANT_SCHOOL_SUPPRESSION_PATH"])
     _private_file(path)
     data = json.loads(path.read_text())

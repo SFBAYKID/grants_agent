@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 
 from .campaign.policy import PERSONAL_EMAIL_DOMAINS
 from .enrich import salesforce
+from . import grant_feed
 
 WON = "SELECT AccountId FROM Opportunity WHERE IsWon=true AND RecordType.DeveloperName IN ('Verkada','Cloud_Team_SLED')"
 EXCLUDED = PERSONAL_EMAIL_DOMAINS | {
@@ -61,20 +62,32 @@ def _read(path: Path) -> tuple[datetime, dict[str, str]]:
         raise CustomerListHold("Grant needs a complete customer-domain list.") from exc
 
 
-def load_domains(now: datetime | None = None) -> set[str]:
+def load_domains(now: datetime | None = None) -> set[str] | dict:
     """Return the proven domain set for one research or delivery boundary."""
+    if os.getenv(grant_feed.ENV):
+        result = grant_feed.load(now or datetime.now(timezone.utc))
+        if not os.getenv("GRANT_SCHOOL_CUSTOMER_DOMAINS_PATH"):
+            return result
     stamp, domains = _read(_path())
     age = (now or datetime.now(timezone.utc)) - stamp
     if not timedelta(0) <= age <= timedelta(hours=36):
         raise CustomerListHold("Grant needs a fresh customer-domain list.")
+    if os.getenv(grant_feed.ENV):
+        result["domains"] = list(
+            set(result["domains"])
+            | {grant_feed.digest(result["key"], d) for d in domains}
+        )
+        return result
     return set(domains)
 
 
-def blocks(host: str, domains: set[str]) -> bool:
+def blocks(host: str, domains: set[str] | dict) -> bool:
     """Match the exact domain or a descendant, without suppressing sibling domains."""
     host = host.casefold().rstrip(".")
     if not HOST.fullmatch(host):
         raise CustomerListHold("The school or recipient domain needs review.")
+    if isinstance(domains, dict):
+        return grant_feed.blocked(domains, [host])
     parts = host.split(".")
     return any(".".join(parts[i:]) in domains for i in range(len(parts) - 1))
 
