@@ -112,3 +112,20 @@ OOF header and message ID signature. A Grant send cannot count. This measures on
 not provider switch status or inbox placement. Keep the console enable flag and aligned seed checks.
 A missing completed Pacific day, stale signal in either direction, scan error, or span under 720
 hours holds sending. Historical pairs are cached per address. No Smartlead API or model calls.
+
+## Reviewed nonprofit directories
+
+The research tracker includes recent nonprofit subawards, often for churches and private schools.
+NCES public district IDs are unsuitable for those records. Only reviewed source-item and official
+directory pairs in `school_directory.SITES` qualify for this path. Each needs an exact state,
+campus, role, parent award and subaward locator. The first binding is Loretto Academy, TX, IT
+Manager only. No higher IT role is confirmed. Other organizations stay research-only.
+
+Run `python -m grant_watch.school_directory --execute` after research each weekday. It rechecks
+current evidence, customer names/accounts/domains, prior mail and Beep history, then spends at
+most one cached NeverBounce verification per address. No ZoomInfo. The directory receipt is
+distinct from a Slack approval. Run `python -m grant_watch.school_worker --prepared-only --execute`
+under a lock for these sequences. Omitting --execute previews either job. The worker monitors
+replies independently of send readiness. Delivery requires the automatic mode, verified fleet,
+current directory, exclusions, unchanged contacts, weekday window and shared pacing. The
+tracker shows queued text on the appropriate wave tab. Never infer other recipients.

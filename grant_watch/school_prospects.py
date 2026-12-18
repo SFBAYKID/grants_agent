@@ -36,12 +36,25 @@ class School:
     enrollment: int | None = None
 
 
-def school_for(conn: sqlite3.Connection, lead_id: int, today: date) -> School:
+def school_for(
+    conn: sqlite3.Connection, lead_id: int, today: date, *, directory: bool = False
+) -> School:
     """Reject unverified, historical, search-only and unbound awards before research."""
     row = db.get_lead(conn, lead_id)
+    site = None
+    if row and directory:
+        from .school_directory import directory_for
+
+        site = directory_for(row)
     if row is None or not (
-        row["nces_id"]
-        and row["nces_website_status"] == "verified"
+        (
+            site
+            or (
+                row["nces_id"]
+                and row["nces_website_status"] == "verified"
+                and row["source"] != "usaspending-subaward:97.008"
+            )
+        )
         and row["status"] in {"new", "surfaced"}
         and not is_reviewed_award(row["source"])
         and semantics_for(row).asserts_award
@@ -64,8 +77,8 @@ def school_for(conn: sqlite3.Connection, lead_id: int, today: date) -> School:
         """SELECT o.source_locator,o.payload_hash,r.state FROM funding_events e
         JOIN source_observations o ON o.id=e.observation_id AND o.lead_id=e.lead_id
         JOIN leads l ON l.id=e.lead_id JOIN runs r ON r.id=l.last_confirmed_run_id
-        WHERE e.id=? AND o.verification_status='verified'""",
-        (row["current_event_id"],),
+        WHERE e.id=? AND e.lead_id=? AND o.verification_status='verified' AND (?=0 OR (o.source=l.source AND o.source_item_id=l.source_item_id AND o.source_locator=e.source_locator))""",
+        (row["current_event_id"], lead_id, int(directory)),
     ).fetchone()
     try:
         age = (today - date.fromisoformat(str(row["last_confirmed_at"])[:10])).days
@@ -81,7 +94,11 @@ def school_for(conn: sqlite3.Connection, lead_id: int, today: date) -> School:
         raise ResearchHold(
             "The source needs a fresh, complete confirmation of this award."
         )
-    domain = (urlsplit(str(row["nces_website"])).hostname or "").removeprefix("www.")
+    domain = (
+        site.domain
+        if site
+        else (urlsplit(str(row["nces_website"])).hostname or "").removeprefix("www.")
+    )
     if not re.fullmatch(r"[a-z0-9.-]+", domain) or not policy._registrable(domain):
         raise ResearchHold("The school website has no usable official domain.")
     return School(

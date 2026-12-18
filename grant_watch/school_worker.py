@@ -248,11 +248,20 @@ def autonomous(conn: sqlite3.Connection, seq: sqlite3.Row, step: sqlite3.Row) ->
         "SELECT * FROM school_steps WHERE sequence_id=? AND wave=? AND state='done'",
         (seq["id"], step["wave"] - 1),
     ).fetchone()
+    if seq["district"].startswith("directory:") and step["wave"] == 1:
+        from .school_directory import receipt
+
+        if not prior or prior["approved_by"] or prior["message_id"] != receipt(seq):
+            return False
     people = json.loads(seq["contacts"])
     index = step["wave"] - 1
     return bool(
         prior
-        and (prior["message_id"] if index else prior["approved_by"] == seq["owner"])
+        and (
+            prior["message_id"]
+            if index or seq["district"].startswith("directory:")
+            else prior["approved_by"] == seq["owner"]
+        )
         and len(people) > index
         and all(
             sequence.role(p["title"]) == i + 1
@@ -327,7 +336,16 @@ def execute_step(
             raise prospects.ResearchHold(
                 "The approval expired. Owner review is required."
             )
-        school = sequence.current_school(conn, seq, now)
+        if seq["district"].startswith("directory:"):
+            from .school_directory import recheck
+
+            if not automatic:
+                raise prospects.ResearchHold(
+                    "Directory research requires automatic mode."
+                )
+            school = recheck(conn, seq, now)
+        else:
+            school = sequence.current_school(conn, seq, now)
         prospects.clear_customer_check(school, step["recipient"])
         suppression(conn, seq, [c["email"] for c in json.loads(seq["contacts"])], now)
         # Verification was purchased at research approval. Never recharge on send:
@@ -398,8 +416,8 @@ def candidates(
     from .scoring import card_award_cutoff
 
     rows = conn.execute(
-        """SELECT l.id FROM leads l JOIN funding_events e ON e.id=l.current_event_id
-        WHERE l.nces_id IS NOT NULL AND l.nces_website_status='verified' AND l.status IN ('new','surfaced')
+        """SELECT l.id FROM leads l JOIN funding_events e ON e.id=l.current_event_id AND e.lead_id=l.id
+        WHERE l.source!='usaspending-subaward:97.008' AND l.nces_id IS NOT NULL AND l.nces_website_status='verified' AND l.status IN ('new','surfaced')
         AND l.source NOT LIKE 'reviewed-school-award:%' AND e.verification_status='verified'
         AND e.event_type IN ('award_announced','award_obligated') AND e.backfill=0 AND e.suppressed=0
         AND e.occurred_on BETWEEN ? AND ? AND (l.funds_end IS NULL OR l.funds_end='' OR l.funds_end>=?)
@@ -466,6 +484,11 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--execute", action="store_true")
     group.add_argument("--dry-run", action="store_true")
     parser.add_argument("--db", type=Path, default=db.DEFAULT_DB_PATH)
+    parser.add_argument(
+        "--prepared-only",
+        action="store_true",
+        help="Only run preverified directory sequences, without paid research cards or welcome DMs.",
+    )
     parser.add_argument("--limit", type=int, default=3)
     args = parser.parse_args(argv)
     mode = os.getenv("GRANT_SCHOOL_EMAIL_MODE", "off")
@@ -479,7 +502,17 @@ def main(argv: list[str] | None = None) -> int:
     with closing(
         (db.connect if args.execute else db.connect_readonly)(args.db)
     ) as conn:
-        ids = candidates(conn, mode, now, args.limit)
+        ids = [] if args.prepared_only else candidates(conn, mode, now, args.limit)
+        if args.prepared_only:
+            if mode != "production" or os.getenv("GRANT_SCHOOL_AUTOMATIC") != "1":
+                raise prospects.ResearchHold("Directory automation disabled.")
+            count = conn.execute(
+                "SELECT count(*) FROM school_sequences WHERE mode=? AND district LIKE 'directory:%' AND contacts IS NOT NULL",
+                (mode,),
+            ).fetchone()[0]
+            print(count, "directory sequence(s)")
+            if not count or not args.execute:
+                return 0
         if not args.execute:
             print(f"{len(ids)} candidate award(s) for {room}. Preview only.")
             return 0
@@ -493,11 +526,15 @@ def main(argv: list[str] | None = None) -> int:
         if client.auth_test().get("team_id") != sequence.WORKSPACE:
             raise prospects.ResearchHold("The Grant Slack workspace did not match.")
         errors = 0
-        if mode == "production" and (
-            ids
-            or conn.execute(
-                "SELECT 1 FROM school_sequences WHERE mode='production' AND state IN ('active','monitoring')"
-            ).fetchone()
+        if (
+            not args.prepared_only
+            and mode == "production"
+            and (
+                ids
+                or conn.execute(
+                    "SELECT 1 FROM school_sequences WHERE mode='production' AND state IN ('active','monitoring')"
+                ).fetchone()
+            )
         ):
             try:
                 notices.introduce(conn, client, sequence.fleet(now, ready=False))
@@ -535,12 +572,13 @@ def main(argv: list[str] | None = None) -> int:
                 errors += 1
         for seq in conn.execute(
             """SELECT * FROM school_sequences WHERE mode=? AND
+               (?=0 OR (district LIKE 'directory:%' AND contacts IS NOT NULL)) AND
                (state IN ('active','monitoring','reply','reply_notifying')
                 OR (state='stopped' AND contacts IS NOT NULL AND EXISTS (
                     SELECT 1 FROM school_steps s WHERE s.sequence_id=school_sequences.id
                     AND s.wave>0 AND s.state IN ('sending','done'))))
                ORDER BY COALESCE(worker_checked_at,created_at),id LIMIT ?""",
-            (mode, args.limit),
+            (mode, int(args.prepared_only), args.limit),
         ).fetchall():
             try:
                 with conn:

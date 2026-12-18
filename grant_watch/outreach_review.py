@@ -63,7 +63,7 @@ def research(
 ) -> list[sqlite3.Row]:
     """Pick the newest verified funding event per organization; never clear for sending."""
     rows = conn.execute(
-        f"""SELECT l.id,l.entity_name,l.state,l.program,l.nces_id,
+        f"""SELECT l.id,l.entity_name,l.state,l.program,l.nces_id,l.source_item_id,l.source,
         e.occurred_on,e.amount,coalesce(nullif(e.source_url,''),l.detail_url) AS url,
         e.source_locator,l.nces_website_status
         FROM leads l JOIN funding_events e ON e.id=l.current_event_id AND e.lead_id=l.id
@@ -170,6 +170,8 @@ def report(
     count: int,
 ) -> list[Grid]:
     """Retain eligible reviews and add two more per weekday, idempotently."""
+    from .school_directory import SITES
+
     stamp = today.isoformat()
     new = max(0, 2 - sum(d == stamp for d in prior.values()))
     research_tab = [
@@ -203,12 +205,12 @@ def report(
             [
                 [
                     f"Wave {i}  /  Drafts",
-                    f"{timing}  •  Proposed roles only. Sender, address, recipients and customer status require verification.",
+                    f"{timing}  •  Queued rows show the actual draft. Role-only examples are for review.",
                 ],
                 [
                     "Organization",
                     "To • role",
-                    "CC • roles",
+                    "CC roles or queued sender",
                     "Subject",
                     "Proposed email",
                     "Review date",
@@ -236,7 +238,11 @@ def report(
                 r["program"],
                 money,
                 "Hold • verify aliases and parent account",
-                "Verify recipients"
+                "Reviewed directory • pending checks"
+                if r["source_item_id"] in SITES
+                else "Needs verified nonprofit directory and staff"
+                if r["source"] == "usaspending-subaward:97.008"
+                else "Verify recipients"
                 if r["nces_website_status"] == "verified"
                 else "Verify site and contacts",
                 r["url"],
@@ -282,6 +288,23 @@ def report(
         r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     if {"school_steps", "school_sequences"} <= tables:
+        for row in conn.execute("""SELECT q.entity,s.wave,q.sender,s.recipient,s.subject,s.body,q.created_at,q.lead_id
+            FROM school_steps s JOIN school_sequences q ON q.id=s.sequence_id
+            WHERE q.mode='production' AND q.state='active' AND s.state='draft'
+              AND q.district LIKE 'directory:%' AND s.wave BETWEEN 1 AND 3
+            ORDER BY q.created_at"""):
+            tabs[row[1]].insert(
+                2,
+                [
+                    row[0],
+                    row[3],
+                    "Queued from " + row[2],
+                    row[4],
+                    row[5],
+                    row[6][:10],
+                    str(row[7]),
+                ],
+            )
         for row in conn.execute("""SELECT q.entity,s.wave,s.sent_at,q.sender,s.recipient,s.subject,s.body,s.message_id
             FROM school_steps s JOIN school_sequences q ON q.id=s.sequence_id
             WHERE q.mode='production' AND s.state='done' AND s.wave>0 AND s.sent_at IS NOT NULL
