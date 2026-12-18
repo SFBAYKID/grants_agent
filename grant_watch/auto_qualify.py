@@ -45,15 +45,16 @@ def candidates(
             "SELECT domain FROM school_sequences WHERE mode='production'"
         )
     }
+    starts = {**free_sites.school_sites(today), **free_sites.SEEDS}
     result = []
     for r in review.research(conn, today, *customers, limit=None):
         if r["id"] in held or r["source_item_id"] in directory.SITES:
             continue
         if r["source"] == public_staff.SUB:
             key = r["source"] + "|" + r["state"] + "|" + review._key(r["entity_name"])
-            url = free_sites.SEEDS.get(
-                (r["state"], review._key(r["entity_name"]))
-            ) or sites.get(key, {}).get("url", "")
+            url = starts.get((r["state"], review._key(r["entity_name"]))) or sites.get(
+                key, {}
+            ).get("url", "")
         elif (
             r["source"] in public_staff.PRIME
             and r["nces_id"]
@@ -68,7 +69,7 @@ def candidates(
         domains.add(host)
         needs_lookup = (
             r["source"] == public_staff.SUB
-            and (r["state"], review._key(r["entity_name"])) not in free_sites.SEEDS
+            and (r["state"], review._key(r["entity_name"])) not in starts
         )
         result.append((r["id"], url, needs_lookup))
     # Stable sort preserves newest first among untried awards. Rotate

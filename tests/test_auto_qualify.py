@@ -82,6 +82,7 @@ def setup_award(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Conn
         "saved",
         Mock(return_value={staff.SUB + "|TX|testnorthcommunitychurch": {"url": URL}}),
     )
+    monkeypatch.setattr(staff.free_sites, "school_sites", Mock(return_value={}))
     monkeypatch.setattr(staff.free_sites, "lookup", Mock(return_value=URL))
     monkeypatch.setattr(
         staff.free_sites,

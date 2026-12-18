@@ -474,6 +474,12 @@ def process(
             f"The {step['state']} attempt needs a receipt before retry."
         )
     if step["state"] == "draft" and autonomous(conn, seq, step):
+        # Avoid another public-site, history and Salesforce pass when a slot
+        # is already used. The final atomic reservation still runs after checks.
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not drip.available(conn, now):
+                return
         execute_step(conn, seq, step, now)
     elif step["state"] == "draft":
         if (
@@ -597,8 +603,17 @@ def main(argv: list[str] | None = None) -> int:
                 OR (state='stopped' AND contacts IS NOT NULL AND EXISTS (
                     SELECT 1 FROM school_steps s WHERE s.sequence_id=school_sequences.id
                     AND s.wave>0 AND s.state IN ('sending','done'))))
-               ORDER BY COALESCE(worker_checked_at,created_at),id LIMIT ?""",
-            (mode, int(args.prepared_only), int(args.monitor_only), args.limit),
+               ORDER BY CASE WHEN ? AND state='active' AND EXISTS (
+                   SELECT 1 FROM school_steps s WHERE s.sequence_id=school_sequences.id
+                   AND s.wave>0 AND s.state='draft') THEN 0 ELSE 1 END,
+                   COALESCE(worker_checked_at,created_at),id LIMIT ?""",
+            (
+                mode,
+                int(args.prepared_only),
+                int(args.monitor_only),
+                int(args.prepared_only and not args.monitor_only),
+                args.limit,
+            ),
         ).fetchall():
             try:
                 with conn:

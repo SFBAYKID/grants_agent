@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+from functools import lru_cache
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from dotenv import load_dotenv
 
 from . import db, outreach_review as review, school_drip
 from .state_codes import US_STATE_NAMES
+from .sources.base import polite_get
 
 AGENT = "GrantResearch/1.0 (https://monarchconnected.com)"
 # Public starting pages only. Matching a name here does not verify a campus or a person.
@@ -76,6 +78,40 @@ SEEDS = {
     (state, review._key(name)): "https://" + path
     for (state, name), path in PAGES.items()
 }
+
+
+@lru_cache(maxsize=1)
+def school_sites(today: date) -> dict[tuple[str, str], str]:
+    """Get organization URLs only once per job. Never request contacts or infer an award."""
+    try:
+        rows = polite_get(
+            "https://opendata.usac.org/resource/jp7a-89nd.json",
+            {
+                "$select": "billed_entity_name,billed_entity_state,website_url",
+                "$where": f"funding_year >= '{today.year - 1}' AND website_url IS NOT NULL AND applicant_type='School'",
+                "$limit": 20000,
+            },
+        ).json()
+        if not isinstance(rows, list) or len(rows) >= 20000:
+            raise ValueError("Incomplete website directory")
+        options: dict[tuple[str, str], set[str]] = {}
+        for row in rows:
+            name = review._key(row.get("billed_entity_name") or "")
+            state = row.get("billed_entity_state")
+            url = (row.get("website_url") or "").lower().strip()
+            if (
+                name
+                and state in US_STATE_NAMES
+                and re.fullmatch(r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,63}/?", url)
+            ):
+                host = re.sub("^https?://", "", url).rstrip("/")
+                options.setdefault((state, name), set()).add("https://" + host + "/")
+        return {
+            key: next(iter(urls)) for key, urls in options.items() if len(urls) == 1
+        }
+    except (requests.RequestException, ValueError, TypeError, AttributeError):
+        print("Public school website directory unavailable.")
+        return {}
 
 
 class SearchPause(RuntimeError):
@@ -255,10 +291,11 @@ def run(today: date, limit: int) -> None:
     cache = saved(today)
     with closing(db.connect_readonly()) as conn:
         rows = review.research(conn, today, *review._customers(), limit=None)
+    starts = {**school_sites(today), **SEEDS}
     checked = 0
     seen_hosts: set[str] = set()
     for row in sorted(
-        rows, key=lambda r: (r["state"], review._key(r["entity_name"])) not in SEEDS
+        rows, key=lambda r: (r["state"], review._key(r["entity_name"])) not in starts
     ):
         if row["source"] in {"usaspending:16.071", "usaspending:16.710"}:
             continue
@@ -266,7 +303,7 @@ def run(today: date, limit: int) -> None:
             break
         name, state = row["entity_name"], row["state"]
         key = row["source"] + "|" + state + "|" + review._key(name)
-        url = SEEDS.get((state, review._key(name)), "")
+        url = starts.get((state, review._key(name)), "")
         if key in cache and (not url or cache[key]["url"] == url):
             continue
         status = "No unique site found"

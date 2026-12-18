@@ -69,6 +69,7 @@ def test_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             ]
         ),
     )
+    monkeypatch.setattr(sites, "school_sites", Mock(return_value={}))
     lookup = Mock(return_value="")
     monkeypatch.setattr(sites, "lookup", lookup)
     today = date(2026, 12, 17)
@@ -76,3 +77,31 @@ def test_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sites.run(today, 1)
     lookup.assert_called_once()
     assert not sites.saved(today + timedelta(days=7))
+
+
+def test_school_websites_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No contact fields, ambiguous domains, query paths or duplicate directory calls."""
+    sites.school_sites.cache_clear()
+    data = [
+        dict(billed_entity_name=name, billed_entity_state="TX", website_url=url)
+        for name, url in [
+            ("School A", "www.A.edu"),
+            ("School B", "other.org"),
+            ("School B", "second.org"),
+            ("School C", "https://blocked.org/?x=1"),
+        ]
+    ]
+    get = Mock(return_value=Mock(json=lambda: data))
+    monkeypatch.setattr(sites, "polite_get", get)
+    try:
+        for _ in range(2):
+            assert sites.school_sites(date(2026, 12, 18)) == {
+                ("TX", "schoola"): "https://www.a.edu/"
+            }
+        get.assert_called_once()
+        assert (
+            get.call_args.args[1]["$select"]
+            == "billed_entity_name,billed_entity_state,website_url"
+        )
+    finally:
+        sites.school_sites.cache_clear()

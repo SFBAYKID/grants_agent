@@ -45,9 +45,17 @@ FUNCTIONS = (
 # Starting paths never identify a person. Each site must first match live
 # NCES evidence, then identify the awardee on the exact published host.
 DEPARTMENTS = {
+    "www.commerceisd.org": "/departments/technology",
+    "www.livingstonisd.com": "/administration",
+    "www.wwayne.k12.in.us": "/technology",
+    "www.danville.k12.in.us": "/departments/technology/staff",
+    "www.nettletonschools.net": "/supportservicesdirectory",
+    "www.sisd.org": "/departments/technology/technology-director",
+    "www.fremont.net": "/departments/operations/",
+    "www.worthington.k12.oh.us": "/departments/facilities",
     "www.sabinalisd.net": "/staff-directory",
     "www.susd.k12.or.us": "/superintendent-office/",
-    "www.lorainschools.org": "/departments/school-safety-security",
+    "www.lorainschools.org": "/departments/operations",
     "www.geneseocsd.org": "/technology-home",
     "www.greensburgsalem.org": "/about/administration",
     "www.whitnall.com": "/district-link/about/business-services/facilities",
@@ -178,9 +186,12 @@ def candidate_domain(row: sqlite3.Row, url: str) -> str:
     validate_source(row)
     if row["source"] == SUB:
         state, name = row["state"], row["entity_name"]
-        expected = free_sites.SEEDS.get(
-            (state, outreach_review._key(name))
-        ) or free_sites.lookup(name, state)
+        key = state, outreach_review._key(name)
+        expected = (
+            free_sites.SEEDS.get(key)
+            or free_sites.school_sites(date.today()).get(key)
+            or free_sites.lookup(name, state)
+        )
     else:
         official = nces.fetch_official_website(row["nces_id"])
         expected = (
@@ -211,6 +222,12 @@ def identity(row: sqlite3.Row, soup: BeautifulSoup) -> str:
         raise ResearchHold("Insufficient organization name.")
     expanded = text.replace(" umc ", " united methodist church ")
     if row["source"] in PRIME:
+        name = (
+            (" " + name + " ")
+            .replace(" isd ", " independent school district ")
+            .replace(" usd ", " unified school district ")
+            .strip()
+        )
         # NCES also confirms the exact district and host. Normalize common
         # district labels, but retain every unique name word and jurisdiction.
         if re.search(r" school district #[0-9]+$", row["entity_name"], re.I):
@@ -245,6 +262,8 @@ def level(title: str) -> tuple[str, int, int] | None:
         "safety & security coordinator",
     }:
         return "security", 1, 1
+    if value in {"facility and maintenance manager", "facilities operations manager"}:
+        return "facilities", 1, 0
     if value in EXECUTIVES:
         return "executive", 3, 0
     for team in FUNCTIONS:

@@ -182,3 +182,10 @@ The shared worker releases slots from 8 a.m. Pacific at the day's average interv
 A five-minute polling delay does not move all subsequent slots. An independent minimum
 spacing of the interval minus five minutes prevents catch-up bursts. Uncertain sends
 consume capacity. All existing delivery and mailbox gates still apply.
+
+The public school site lookup requests only organization name, state and website from
+[USAC’s basic information directory](https://opendata.usac.org/resource/jp7a-89nd.json).
+It requests no contact fields. A match supplies only a website hint for an existing,
+independently verified USAspending award. Each job shares one lookup across the batch.
+Ambiguous URLs stay excluded. The free Wikidata fallback and live campus, staff, customer,
+prior outreach and verification checks remain in effect.
