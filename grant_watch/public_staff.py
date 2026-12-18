@@ -7,6 +7,7 @@ import sqlite3
 from datetime import date
 from urllib.parse import urljoin, urlsplit
 
+import urllib3
 from bs4 import BeautifulSoup, Tag
 
 from . import free_sites, outreach_review, school_customer_domains
@@ -298,7 +299,15 @@ def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
     pages = [url]
     found: dict[tuple[str, str, str], dict[str, str]] = {}
     for index, page in enumerate(pages):
-        raw = free_sites.read_page(page)
+        try:
+            raw = free_sites.read_page(page)
+        except (OSError, urllib3.exceptions.HTTPError, ValueError) as exc:
+            reason = (
+                "Site policy hold."
+                if str(exc) == "Site policy hold"
+                else "Official website unavailable or unsupported."
+            )
+            raise ResearchHold(reason) from None
         soup = BeautifulSoup(raw, "html.parser")
         # React streams visible page sections in hidden containers until its
         # matching boundary is ready. Require the literal pair, never execute JS.

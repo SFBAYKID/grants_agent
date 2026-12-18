@@ -262,3 +262,32 @@ def test_repeated_contact_and_role_ambiguity() -> None:
     assert staff.select([one, dict(two, title="Superintendent")], False) == [one]
     with pytest.raises(staff.ResearchHold):
         staff.select([dict(two, title="IT Director")], False)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("Page unavailable"),
+        OSError("private detail"),
+        ValueError("Site policy hold"),
+    ],
+)
+def test_site_hold_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A single unavailable site stays on hold until the next day without failing the job."""
+    conn = setup_award(tmp_path, monkeypatch)
+    reader = staff.free_sites.read_page
+    original = reader.side_effect
+    reader.side_effect = error
+    assert auto.run(conn, NOW, 10, True) == 0
+    reason = conn.execute("SELECT reason FROM school_research_holds").fetchone()[0]
+    assert "private detail" not in reason
+    assert ("Site policy" in reason) == (str(error) == "Site policy hold")
+    reader.side_effect = original
+    assert auto.run(conn, NOW + timedelta(hours=23), 10, True) == 0
+    assert not _campaign(conn)
+    auto.neverbounce.verify.assert_not_called()
+    assert auto.run(conn, NOW + timedelta(days=1), 10, True) == 0
+    assert _campaign(conn)
+    conn.close()
