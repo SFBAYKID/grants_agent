@@ -291,3 +291,23 @@ def test_site_hold_retry(
     assert auto.run(conn, NOW + timedelta(days=1), 10, True) == 0
     assert _campaign(conn)
     conn.close()
+
+
+def test_directory_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Respect backoff while continuing to process independent sources."""
+    conn = setup_award(tmp_path, monkeypatch)
+    queue = auto.candidates(conn, NOW, (set(), set()))
+    assert queue[0][2] is True
+    monkeypatch.setitem(staff.free_sites.SEEDS, ("TX", auto.review._key(NAME)), URL)
+    direct = auto.candidates(conn, NOW, (set(), set()))
+    assert direct[0][2] is False
+    monkeypatch.setattr(
+        auto, "candidates", Mock(return_value=queue + [(999, URL, True)] + direct)
+    )
+    prepare = Mock(side_effect=[staff.free_sites.SearchPause(), False])
+    monkeypatch.setattr(auto.directory, "prepare", prepare)
+    assert auto.run(conn, NOW, 2, True) == 0
+    assert prepare.call_count == 2
+    assert prepare.call_args.args[1] == direct[0][0]
+    assert not conn.execute("SELECT * FROM school_research_holds").fetchall()
+    conn.close()

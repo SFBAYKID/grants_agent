@@ -27,7 +27,7 @@ from .enrich import neverbounce
 
 def candidates(
     conn: sqlite3.Connection, now: datetime, customers: tuple[set[str], set[str]]
-) -> list[tuple[int, str]]:
+) -> list[tuple[int, str, bool]]:
     """Take unseen verified awards newest first. Discovery URLs are hints, never authorization."""
     today = now.astimezone(school_drip.PACIFIC).date()
     sites = free_sites.saved(today)
@@ -63,7 +63,11 @@ def candidates(
         if not host or host in domains or school_drip.pilot_domain(host):
             continue
         domains.add(host)
-        result.append((r["id"], url))
+        needs_lookup = (
+            r["source"] == public_staff.SUB
+            and (r["state"], review._key(r["entity_name"])) not in free_sites.SEEDS
+        )
+        result.append((r["id"], url, needs_lookup))
     return result
 
 
@@ -79,7 +83,14 @@ def run(conn: sqlite3.Connection, now: datetime, limit: int, execute: bool) -> i
         neverbounce.ready()
     prepared = 0
     errors = 0
-    for lead, url in queue[:limit]:
+    paused = False
+    attempted = 0
+    for lead, url, needs_lookup in queue:
+        if attempted >= limit:
+            break
+        if paused and needs_lookup:
+            continue
+        attempted += 1
         try:
             if directory.prepare(
                 conn, lead, now, url=url, customers=customers, preview=not execute
@@ -93,8 +104,9 @@ def run(conn: sqlite3.Connection, now: datetime, limit: int, execute: bool) -> i
                     school_sequence.stage(conn, seq, now)
             continue
         except free_sites.SearchPause:
-            print("Wikidata unavailable; pausing batch.")
-            break
+            print("Wikidata unavailable. Continuing with independent sites.")
+            paused = True
+            continue
         except neverbounce.VerificationHold:
             print("Check NeverBounce availability before continuing.")
             return 1
