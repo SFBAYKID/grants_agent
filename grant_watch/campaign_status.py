@@ -42,6 +42,7 @@ class Wave:
     uncertain: int = 0
     held: int = 0
     review: int = 0
+    planned: int = 0
 
     def line(self, number: int) -> str:
         """Keep the two most recent delivery dates and roll up earlier sends."""
@@ -52,6 +53,7 @@ class Wave:
         parts.extend(f"{d:%a %b} {d.day} · {self.sent[d]} sent" for d in dates[-2:])
         for count, label in (
             (self.drafts, "queued"),
+            (self.planned, "planned if no reply"),
             (self.held, "held"),
             (self.review, "awaiting approval"),
             (self.uncertain, "unconfirmed"),
@@ -111,6 +113,18 @@ def snapshot(
                 wave.drafts += 1
             else:
                 wave.held += 1
+    # An enrolled contact is not a queued email. Follow-ups become drafts
+    # only after the prior receipt, delay and reply checks.
+    for row in conn.execute(
+        """SELECT json_array_length(q.contacts) AS roles, max(s.wave) AS latest
+        FROM school_sequences q JOIN school_steps s ON s.sequence_id=q.id
+        WHERE q.mode='production' AND q.state='active' AND q.district LIKE 'directory:%'
+        AND q.id IN (SELECT value FROM json_each(?)) AND json_valid(q.contacts)
+        AND s.wave BETWEEN 1 AND 3 GROUP BY q.id""",
+        (ids,),
+    ):
+        for index in range(row["latest"], min(3, row["roles"])):
+            waves[index].planned += 1
     positive = conn.execute(
         """SELECT count(*) FROM (
       SELECT DISTINCT n.mailbox,n.thread_id FROM school_notifications n

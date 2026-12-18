@@ -116,6 +116,9 @@ def test_new_award_to_three_waves(
     assert auto.run(conn, NOW, 10, True) == 0
     assert auto.neverbounce.verify.call_count == 3
     assert len(cards.batches(conn)) == 1
+    waves, _ = cards.snapshot(conn, (0, 0), cards.batches(conn)[0].members)
+    assert [w.planned for w in waves] == [0, 1, 1]
+    assert [w.drafts for w in waves] == [1, 0, 0]
     assert _step(conn)["wave"] == 1
     monkeypatch.setattr(worker, "check_inbox", Mock(return_value=""))
     monkeypatch.setattr(worker, "suppression", Mock())
