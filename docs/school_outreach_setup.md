@@ -129,3 +129,7 @@ under a lock for these sequences. Omitting --execute previews either job. The wo
 replies independently of send readiness. Delivery requires the automatic mode, verified fleet,
 current directory, exclusions, unchanged contacts, weekday window and shared pacing. The
 tracker shows queued text on the appropriate wave tab. Never infer other recipients.
+
+When delivery preflight is held or outside the window, use
+`python -m grant_watch.school_worker --monitor-only --execute` under the same lock with sending
+disabled. It reads only attempted directory sequences and exits before staging or dispatch.

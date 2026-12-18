@@ -437,13 +437,20 @@ def candidates(
 
 
 def process(
-    conn: sqlite3.Connection, client: WebClient, seq: sqlite3.Row, now: datetime
+    conn: sqlite3.Connection,
+    client: WebClient,
+    seq: sqlite3.Row,
+    now: datetime,
+    *,
+    monitor_only: bool = False,
 ) -> None:
     """Advance one sequence or route a newly observed inbound to its mailbox owner."""
     if seq["mode"] == "production" and seq["contacts"]:
         boxes = sequence.fleet(now, ready=False)
         check_inbox(conn, seq, boxes)
         notices.notify(conn, client, seq, boxes)
+    if monitor_only:
+        return
     seq = conn.execute(
         "SELECT * FROM school_sequences WHERE id=?", (seq["id"],)
     ).fetchone()
@@ -489,8 +496,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Only run preverified directory sequences, without paid research cards or welcome DMs.",
     )
+    parser.add_argument(
+        "--monitor-only",
+        action="store_true",
+        help="Only check replies on attempted directory deliveries. Implies --prepared-only.",
+    )
     parser.add_argument("--limit", type=int, default=3)
     args = parser.parse_args(argv)
+    if args.monitor_only:
+        args.prepared_only = True
     mode = os.getenv("GRANT_SCHOOL_EMAIL_MODE", "off")
     if mode == "off":
         print("Grant school campaigns are disabled.")
@@ -507,8 +521,9 @@ def main(argv: list[str] | None = None) -> int:
             if mode != "production" or os.getenv("GRANT_SCHOOL_AUTOMATIC") != "1":
                 raise prospects.ResearchHold("Directory automation disabled.")
             count = conn.execute(
-                "SELECT count(*) FROM school_sequences WHERE mode=? AND district LIKE 'directory:%' AND contacts IS NOT NULL",
-                (mode,),
+                """SELECT count(*) FROM school_sequences WHERE mode=? AND district LIKE 'directory:%' AND contacts IS NOT NULL
+                AND (?=0 OR EXISTS (SELECT 1 FROM school_steps s WHERE s.sequence_id=school_sequences.id AND s.wave>0 AND s.state IN ('sending','done')))""",
+                (mode, int(args.monitor_only)),
             ).fetchone()[0]
             print(count, "directory sequence(s)")
             if not count or not args.execute:
@@ -573,12 +588,13 @@ def main(argv: list[str] | None = None) -> int:
         for seq in conn.execute(
             """SELECT * FROM school_sequences WHERE mode=? AND
                (?=0 OR (district LIKE 'directory:%' AND contacts IS NOT NULL)) AND
+               (?=0 OR EXISTS (SELECT 1 FROM school_steps s WHERE s.sequence_id=school_sequences.id AND s.wave>0 AND s.state IN ('sending','done'))) AND
                (state IN ('active','monitoring','reply','reply_notifying')
                 OR (state='stopped' AND contacts IS NOT NULL AND EXISTS (
                     SELECT 1 FROM school_steps s WHERE s.sequence_id=school_sequences.id
                     AND s.wave>0 AND s.state IN ('sending','done'))))
                ORDER BY COALESCE(worker_checked_at,created_at),id LIMIT ?""",
-            (mode, int(args.prepared_only), args.limit),
+            (mode, int(args.prepared_only), int(args.monitor_only), args.limit),
         ).fetchall():
             try:
                 with conn:
@@ -586,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
                         "UPDATE school_sequences SET worker_checked_at=? WHERE id=?",
                         (now.isoformat(), seq["id"]),
                     )
-                process(conn, client, seq, now)
+                process(conn, client, seq, now, monitor_only=args.monitor_only)
             except Exception as exc:
                 reason = (
                     str(exc)

@@ -100,3 +100,35 @@ def test_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not worker.autonomous(conn, _campaign(conn), _step(conn))
     verify.assert_called_once()
     conn.close()
+
+
+def test_monitor_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reply-only passes never stage, research or send even with the delivery switch on."""
+    conn = _eligible_conn(tmp_path / "monitor.db")
+    seq.enroll(conn, "playground", 0, NOW)
+    with conn:
+        conn.execute(
+            "UPDATE school_sequences SET mode='production',district='directory:example.org',contacts='[]'"
+        )
+    monkeypatch.setenv("GRANT_SCHOOL_SEND_ENABLED", "1")
+    monkeypatch.setenv("GRANT_SCHOOL_AUTOMATIC", "1")
+    monkeypatch.setenv("GRANT_SCHOOL_EMAIL_MODE", "production")
+    monkeypatch.setattr(
+        worker, "WebClient", Mock(side_effect=AssertionError("No prior sends"))
+    )
+    assert (
+        worker.main(
+            ["--monitor-only", "--execute", "--db", str(tmp_path / "monitor.db")]
+        )
+        == 0
+    )
+    monkeypatch.setattr(seq, "fleet", Mock(return_value=[]))
+    check = Mock()
+    notify = Mock()
+    monkeypatch.setattr(worker, "check_inbox", check)
+    monkeypatch.setattr(worker.notices, "notify", notify)
+    monkeypatch.setattr(seq, "stage", Mock(side_effect=AssertionError("Cannot stage")))
+    worker.process(conn, Mock(), _campaign(conn), NOW, monitor_only=True)
+    check.assert_called_once()
+    notify.assert_called_once()
+    conn.close()
