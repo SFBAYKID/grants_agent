@@ -264,7 +264,16 @@ def autonomous(conn: sqlite3.Connection, seq: sqlite3.Row, step: sqlite3.Row) ->
         )
         and len(people) > index
         and all(
-            sequence.role(p["title"]) == i + 1
+            (
+                sequence.role(p["title"]) == i + 1
+                or (
+                    i == 2
+                    and seq["district"].startswith("directory:")
+                    and p.get("evidence")
+                    and p["title"].casefold()
+                    in {"executive director", "head of school", "senior pastor"}
+                )
+            )
             and p["verdict"] == "valid"
             and not drip.pilot_domain(p["email"])
             for i, p in enumerate(people)

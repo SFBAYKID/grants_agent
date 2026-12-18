@@ -1,4 +1,4 @@
-"""Verify private-school subawards against reviewed official staff directories, without ZoomInfo."""
+"""Qualify Grant recipients through pinned or independently corroborated public directories."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 
 from . import (
     db,
+    public_staff,
     grant_feed,
     outreach_review,
     school_drip,
@@ -54,10 +55,13 @@ SITES = {
 }
 
 
-def directory_for(row: sqlite3.Row) -> Directory:
+def directory_for(row: sqlite3.Row, url: str = "") -> Directory:
     """Do not let a shared parent award or guessed NCES district stand in for a subaward."""
     item = row["source_item_id"]
     site = SITES.get(item)
+    if not site and url:
+        domain = public_staff.candidate_domain(row, url)
+        return Directory(row["entity_name"], row["state"], domain, url, "", ())
     if not (
         site
         and row["source"] == "usaspending-subaward:97.008"
@@ -114,37 +118,44 @@ def parse(site: Directory, html: str) -> list[dict[str, str]]:
 
 
 def screen(
-    conn: sqlite3.Connection, lead: int, now: datetime
-) -> tuple[prospects.School, list[dict[str, str]]]:
+    conn: sqlite3.Connection,
+    lead: int,
+    now: datetime,
+    url: str = "",
+    customers: tuple[set[str], set[str]] | None = None,
+) -> tuple[prospects.School, list[dict[str, str]], Directory]:
     """Recheck award, customers, site, activity and mailbox exclusions before verification and send."""
     row = db.get_lead(conn, lead)
     if not row:
         raise prospects.ResearchHold("Missing award.")
-    site = directory_for(row)
-    school = prospects.school_for(conn, lead, now.date(), directory=True)
+    site = directory_for(row, url)
+    school = prospects.school_for(conn, lead, now.date(), site=site)
     prospects.clear_customer_check(school)
-    accounts, names = outreach_review._customers()
+    accounts, names = customers or outreach_review._customers()
     key = outreach_review._key(site.name)
     if (
         school_drip.pilot_domain(site.domain)
         or any(key in name or (len(name) >= 6 and name in key) for name in names)
         or conn.execute(
             """SELECT 1 FROM leads l JOIN outreach o ON l.id=o.lead_id WHERE upper(l.entity_name)=?""",
-            (site.name,),
+            (site.name.upper(),),
         ).fetchone()
         or any(
             str(a or "")[:15] in accounts
             for (a,) in conn.execute(
                 """SELECT CASE WHEN sobject='Account' THEN record_id ELSE account_id END FROM salesforce_matches m JOIN leads l ON l.id=m.lead_id WHERE upper(l.entity_name)=?""",
-                (site.name,),
+                (site.name.upper(),),
             )
         )
     ):
         raise prospects.ResearchHold("Customer or prior outreach needs review.")
-    response = requests.get(site.url, timeout=15, allow_redirects=False)
-    if response.status_code != 200 or response.url != site.url:
-        raise prospects.ResearchHold("Directory unavailable.")
-    people = parse(site, response.text)
+    if site.titles:
+        response = requests.get(site.url, timeout=15, allow_redirects=False)
+        if response.status_code != 200 or response.url != site.url:
+            raise prospects.ResearchHold("Directory unavailable.")
+        people = parse(site, response.text)
+    else:
+        people = public_staff.staff(row, site.url, site.domain)
     addresses = [p["email"] for p in people]
     if grant_feed.blocked(grant_feed.load(now), addresses) or any(
         conn.execute(
@@ -153,7 +164,7 @@ def screen(
         for address in addresses
     ):
         raise prospects.ResearchHold("Suppressed directory contact.")
-    return school, people
+    return school, people, site
 
 
 def receipt(seq: sqlite3.Row) -> str:
@@ -196,23 +207,46 @@ def prior_mail(domain: str) -> None:
             raise prospects.ResearchHold("Prior mail or incomplete mailbox history.")
 
 
-def prepare(conn: sqlite3.Connection, lead: int, now: datetime) -> bool:
+def duplicate(conn: sqlite3.Connection, row: sqlite3.Row, site: Directory) -> bool:
+    """Keep one sequence across repeat grants, recipient domains and district IDs."""
+    return bool(
+        conn.execute(
+            """SELECT 1 FROM school_sequences q LEFT JOIN leads l ON q.lead_id=l.id
+    WHERE q.mode='production' AND (q.domain=? OR q.lead_id=? OR (l.nces_id=? AND l.nces_id!='')
+    OR (upper(q.entity)=upper(?) AND l.state=?))""",
+            (site.domain, row["id"], row["nces_id"], site.name, site.state),
+        ).fetchone()
+    )
+
+
+def prepare(
+    conn: sqlite3.Connection,
+    lead: int,
+    now: datetime,
+    *,
+    url: str = "",
+    customers: tuple[set[str], set[str]] | None = None,
+    preview: bool = False,
+) -> bool:
     """Record a completed public lookup atomically with enrollment, never an owner approval."""
     boxes = sequence.fleet(now, ready=False)
-    school, people = screen(conn, lead, now)
+    school, people, site = screen(conn, lead, now, url, customers)
     row = db.get_lead(conn, lead)
-    site = directory_for(row)
+    if duplicate(conn, row, site):
+        return False
+    if not site.titles and row["program"] not in {"SVPP", "NSGP"}:
+        raise prospects.ResearchHold("Unexpected funding program.")
     prior_mail(site.domain)
+    if preview:
+        print("Eligible for NeverBounce", lead, [p["title"] for p in people])
+        return True
     for p in people:
         if neverbounce.verify(p["email"]) != "valid":
             raise prospects.ResearchHold("Directory mailbox did not pass NeverBounce.")
         p["verdict"] = "valid"
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        if conn.execute(
-            "SELECT 1 FROM school_sequences WHERE mode='production' AND (domain=? OR lead_id=?)",
-            (site.domain, lead),
-        ).fetchone():
+        if duplicate(conn, row, site):
             return False
         loads = dict(
             conn.execute(
@@ -224,7 +258,7 @@ def prepare(conn: sqlite3.Connection, lead: int, now: datetime) -> bool:
         conn.execute(
             """INSERT INTO school_sequences
         (id,mode,district,lead_id,event_id,owner,sender,domain,entity,program,amount,source_url,picks,contacts,created_at,state)
-        VALUES (?,'production',?,?,?,?,?,?,?,'NSGP',NULL,?,'[]',?,?,'active')""",
+        VALUES (?,'production',?,?,?,?,?,?,?,?,NULL,?,'[]',?,?,'active')""",
             (
                 token,
                 "directory:" + site.domain,
@@ -234,6 +268,7 @@ def prepare(conn: sqlite3.Connection, lead: int, now: datetime) -> bool:
                 box["email"],
                 site.domain,
                 site.name,
+                row["program"],
                 row["current_event_source_url"],
                 json.dumps(people),
                 now.isoformat(),
@@ -261,13 +296,19 @@ def recheck(
     conn: sqlite3.Connection, seq: sqlite3.Row, now: datetime
 ) -> prospects.School:
     """Stop on any changed recipient, role, event, source or sender."""
-    school, people = screen(conn, seq["lead_id"], now)
+    contacts = json.loads(seq["contacts"])
+    school, people, site = screen(
+        conn, seq["lead_id"], now, contacts[0].get("origin", "")
+    )
     step = conn.execute(
         "SELECT * FROM school_steps WHERE sequence_id=? AND wave=0 AND state='done'",
         (seq["id"],),
     ).fetchone()
     if not (
         step
+        and step["body"] == site.url
+        and site.name == seq["entity"]
+        and seq["district"] == "directory:" + site.domain
         and step["message_id"] == receipt(seq)
         and school.event_id == seq["event_id"]
         and school.domain == seq["domain"]

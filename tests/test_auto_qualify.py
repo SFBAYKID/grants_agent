@@ -1,0 +1,261 @@
+"""From a new, unlisted award to verified mail without writing to live providers."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import Mock
+import sqlite3
+import pytest
+
+from grant_watch import (
+    auto_qualify as auto,
+    public_staff as staff,
+    school_worker as worker,
+    school_sequence as seq,
+    campaign_status as cards,
+)
+from tests.test_rich_preparation import _eligible_conn
+from tests.test_school_campaign import _campaign, _step
+
+NOW = datetime(2026, 12, 21, 17, tzinfo=timezone.utc)
+NAME = "TEST NORTH COMMUNITY CHURCH"
+PARENT = "ASST_NON_EMW-2025-UA-12345_070"
+URL = "https://school.org/"
+HOME = b'<title>Test North Community Church</title><address>101 East Main Street Dallas, TX 75223</address><a href="/staff">Staff</a>'
+TEAM = b"""
+<div><h3>Jan Smith</h3><p>Facilities Manager</p><div><a href="mailto:jsmith@school.org">jsmith@school.org</a></div></div>
+<div><h3>Mark Green</h3><p>Facilities Director</p><a href="mailto:mgreen@school.org">Email</a></div>
+<div><h3>Rev. Eric Stone</h3><p>Senior Pastor</p><a href="mailto:estone@school.org">Email</a></div>
+"""
+
+
+def observation() -> dict[str, object]:
+    """Emulate the public USASpending response for a matching subaward."""
+    return {
+        "results": [
+            {
+                "Sub-Award ID": "42",
+                "Sub-Award Amount": 500000,
+                "prime_award_generated_internal_id": PARENT,
+                "Sub-Awardee Name": NAME,
+                "Sub-Award Date": "2026-11-30",
+                "Sub-Recipient Location": dict(
+                    location_country_code="USA",
+                    address_line1="101 E MAIN ST",
+                    city_name="DALLAS",
+                    state_code="TX",
+                    zip5="75223",
+                ),
+            }
+        ],
+        "page_metadata": {"hasNext": False},
+    }
+
+
+def setup_award(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Connection:
+    """Configure an unlisted nonprofit without relying on any seed URL."""
+    conn = _eligible_conn(tmp_path / "test.db")
+    with conn:
+        conn.execute(
+            "UPDATE leads SET source=?,source_item_id=?,state='TX',entity_name=?,program='NSGP',nces_id=NULL,last_confirmed_at=?",
+            (staff.SUB, PARENT + ":42", NAME, NOW.isoformat()),
+        )
+        conn.execute(
+            "UPDATE source_observations SET source=?,source_item_id=?,source_locator='42',source_url=?",
+            (staff.SUB, PARENT + ":42", staff.BASE + PARENT),
+        )
+        conn.execute(
+            "UPDATE funding_events SET occurred_on='2026-11-30', source_locator='42',source_url=?",
+            (staff.BASE + PARENT,),
+        )
+    monkeypatch.setenv("GRANT_SCHOOL_AUTOMATIC", "1")
+    monkeypatch.setenv("GRANT_SCHOOL_SEND_ENABLED", "1")
+    monkeypatch.setenv("GRANT_SCHOOL_POSTAL_ADDRESS", "Example")
+    monkeypatch.delenv("OUTREACH_TEST_EMAIL", raising=False)
+    monkeypatch.setattr(
+        seq,
+        "fleet",
+        Mock(return_value=[dict(email="unit@example.org", owner_slack="U01DPJVURHU")]),
+    )
+    monkeypatch.setattr(auto.review, "_customers", Mock(return_value=(set(), set())))
+    monkeypatch.setattr(
+        staff.free_sites,
+        "saved",
+        Mock(return_value={staff.SUB + "|TX|testnorthcommunitychurch": {"url": URL}}),
+    )
+    monkeypatch.setattr(staff.free_sites, "lookup", Mock(return_value=URL))
+    monkeypatch.setattr(
+        staff.free_sites,
+        "read_page",
+        Mock(side_effect=lambda url: HOME if url == URL else TEAM),
+    )
+    monkeypatch.setattr(
+        staff.usa, "polite_post", Mock(return_value=Mock(json=observation))
+    )
+    monkeypatch.setattr(worker.prospects, "clear_customer_check", Mock())
+    monkeypatch.setattr(auto.grant_feed, "load", Mock())
+    monkeypatch.setattr(auto.grant_feed, "blocked", Mock(return_value=False))
+    monkeypatch.setattr(auto.neverbounce, "ready", Mock())
+    monkeypatch.setattr(auto.neverbounce, "verify", Mock(return_value="valid"))
+    monkeypatch.setattr(auto.neverbounce, "cached", Mock(return_value="valid"))
+    monkeypatch.setattr(worker.gmail, "headers_for", Mock())
+    monkeypatch.setattr(
+        worker.gmail, "get", Mock(return_value={"resultSizeEstimate": 0})
+    )
+    return conn
+
+
+def test_new_award_to_three_waves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise public discovery through enrollment, card, frozen evidence and three receipts."""
+    conn = setup_award(tmp_path, monkeypatch)
+    assert auto.run(conn, NOW, 10, False) == 0
+    assert not _campaign(conn)
+    auto.neverbounce.verify.assert_not_called()
+    assert auto.run(conn, NOW, 10, True) == 0
+    assert auto.run(conn, NOW, 10, True) == 0
+    assert auto.neverbounce.verify.call_count == 3
+    assert len(cards.batches(conn)) == 1
+    assert _step(conn)["wave"] == 1
+    monkeypatch.setattr(worker, "check_inbox", Mock(return_value=""))
+    monkeypatch.setattr(worker, "suppression", Mock())
+    deliver = Mock(return_value=("receipt", "thread"))
+    monkeypatch.setattr(worker.gmail, "deliver", deliver)
+    for i, days in enumerate([0, 1, 3]):
+        now = NOW + timedelta(days=days)
+        monkeypatch.setattr(worker, "clock", lambda: now)
+        campaign = _campaign(conn)
+        seq.stage(conn, campaign, now)
+        step = _step(conn)
+        assert worker.autonomous(conn, campaign, step)
+        assert step["wave"] == i + 1
+        worker.execute_step(conn, campaign, step, now)
+        assert deliver.call_count == i + 1
+        assert (
+            deliver.call_args.args[-1] == ("jsmith@school.org", "mgreen@school.org")[:i]
+        )
+        with conn:
+            conn.execute(
+                "UPDATE school_steps SET sent_at=? WHERE wave=?",
+                (now.isoformat(), i + 1),
+            )
+    assert _campaign(conn)["state"] == "monitoring"
+    assert auto.neverbounce.verify.call_count == 3
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "site",
+        "address",
+        "duplicate",
+        "role",
+        "customer",
+        "prior",
+        "domain",
+        "stale",
+        "optout",
+        "locator",
+        "hidden",
+    ],
+)
+def test_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Bad evidence and prior activity cannot spend verification credits or create mail."""
+    conn = setup_award(tmp_path, monkeypatch)
+    if problem == "site":
+        staff.free_sites.lookup.return_value = "https://different.org/"
+    if problem == "address":
+        staff.free_sites.read_page.side_effect = lambda url: HOME.replace(
+            b"101", b"201"
+        )
+    if problem == "duplicate":
+        staff.usa.polite_post.return_value.json = lambda: dict(
+            observation(), results=observation()["results"] * 2
+        )
+    if problem == "role":
+        staff.free_sites.read_page.side_effect = lambda url: (
+            HOME if url == URL else TEAM.replace(b"Facilities Manager", b"Teacher")
+        )
+    if problem == "customer":
+        auto.review._customers.return_value = (set(), {"testnorthcommunitychurch"})
+    if problem == "prior":
+        worker.gmail.get.return_value = {"messages": [{"id": "prior"}]}
+    if problem == "domain":
+        staff.free_sites.read_page.side_effect = lambda url: (
+            HOME if url == URL else TEAM.replace(b"@school.org", b"@elsewhere.org")
+        )
+    if problem == "stale":
+        conn.execute("UPDATE leads SET last_confirmed_at='2025-01-01'")
+    if problem == "optout":
+        auto.grant_feed.blocked.return_value = True
+    if problem == "locator":
+        conn.execute("UPDATE funding_events SET source_locator='wrong'")
+    if problem == "hidden":
+        staff.free_sites.read_page.side_effect = lambda url: (
+            HOME if url == URL else b"<div hidden>" + TEAM + b"</div>"
+        )
+    auto.run(conn, NOW, 10, True)
+    auto.neverbounce.verify.assert_not_called()
+    assert not _campaign(conn)
+    conn.close()
+
+
+def test_invalid_and_changed_contact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catch-all verification blocks enrollment and a later role change stops delivery."""
+    conn = setup_award(tmp_path, monkeypatch)
+    auto.neverbounce.verify.return_value = "catchall"
+    auto.run(conn, NOW, 10, True)
+    assert not _campaign(conn)
+    auto.neverbounce.verify.return_value = "valid"
+    auto.run(conn, NOW + timedelta(days=1), 10, True)
+    assert _campaign(conn)
+    staff.free_sites.read_page.side_effect = lambda url: (
+        HOME if url == URL else TEAM.replace(b"Facilities Director", b"Teacher")
+    )
+    with pytest.raises(staff.ResearchHold, match="changed"):
+        auto.directory.recheck(conn, _campaign(conn), NOW)
+    conn.close()
+
+
+def test_public_district(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A public SVPP award requires its own NCES website, no nonprofit override."""
+    conn = setup_award(tmp_path, monkeypatch)
+    source = "usaspending:16.071"
+    with conn:
+        conn.execute(
+            """UPDATE leads SET source=?,source_item_id='42',entity_name='Dallas Example School District',
+          nces_id='0123456',nces_website=?,nces_website_status='verified',nces_website_source_url=?,program='SVPP'""",
+            (source, URL, staff.nces.DISTRICT_DETAIL_URL + "?ID2=0123456"),
+        )
+        conn.execute(
+            "UPDATE source_observations SET source=?,source_item_id='42'", (source,)
+        )
+    lookup = Mock(return_value=Mock(website=URL, status="verified"))
+    monkeypatch.setattr(staff.nces, "fetch_official_website", lookup)
+    staff.free_sites.read_page.side_effect = lambda url: (
+        HOME.replace(b"Test North Community Church", b"Dallas Example School District")
+        if url == URL
+        else TEAM.replace(b"Senior Pastor", b"Superintendent")
+    )
+    assert auto.run(conn, NOW, 10, True) == 0
+    assert _campaign(conn)["program"] == "SVPP"
+    lookup.return_value.website = "https://different.org/"
+    with pytest.raises(staff.ResearchHold):
+        auto.directory.recheck(conn, _campaign(conn), NOW)
+    conn.close()
+
+
+def test_repeated_contact_and_role_ambiguity() -> None:
+    """No skipping an absent manager, multiple managers or a missing department head."""
+    one = dict(email="one@example.org", title="Facilities Manager", name="One Person")
+    two = dict(email="two@example.org", title="Facilities Manager", name="Two Person")
+    with pytest.raises(staff.ResearchHold):
+        staff.select([one, two], False)
+    assert staff.select([one, dict(two, title="Superintendent")], False) == [one]
+    with pytest.raises(staff.ResearchHold):
+        staff.select([dict(two, title="IT Director")], False)

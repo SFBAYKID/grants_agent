@@ -142,3 +142,22 @@ checks up to 40 uncached organizations, with seven-day reuse. Direct candidate p
 public Wikidata official website field feed a read-only Beautiful Soup pass. No paid search,
 model calls, automated domain promotion or recipient enrollment. The tracker displays candidates
 and review holds in Contact status. A website or same-domain address alone cannot authorize mail.
+
+## Autonomous qualification
+
+After each free site pass, run `python -m grant_watch.auto_qualify --execute` under a single
+non-overlapping lock in the school environment. Use --preview for public evidence, Salesforce,
+suppression and mailbox history reads without enrollment or paid checks. Without a flag it
+performs no operations. Leave email sending disabled for this job. The separate prepared-only
+worker still controls dispatch and the Slack sync owns publication.
+
+The default batch takes 20 distinct candidate domains, newest eligible award first. It reads
+the local seven-day discovery cache and rechecks candidate origin. NSGP uses exact USAspending
+parent and subaward, name, award date, positive amount and full recipient street, city, state
+and ZIP on the official page. SVPP requires a fresh official NCES website match. Published
+same-domain staff mailboxes require corroborating staff names, titles and a single role per
+block. Prefer a facilities manager over a coordinator, then a matching department director
+and an executive. Stop at the first missing role. No invented addresses or paid search.
+NeverBounce remains capped at 500 checks monthly and reuses its ledger. Holds retry after
+24 hours. Grant records the directory, role, contact and award and repeats the evidence check
+before each wave. Changes stop delivery. The original Loretto pilot remains separately bound.

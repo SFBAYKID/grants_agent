@@ -174,6 +174,20 @@ def report(
     from .free_sites import saved
 
     sites = saved(today)
+    holds = (
+        {
+            r[0]: r[1]
+            for r in conn.execute(
+                """SELECT lead_id,reason FROM school_research_holds
+        WHERE reason LIKE 'Qualification: %' AND date(retry_at)>=?""",
+                (today.isoformat(),),
+            )
+        }
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='school_research_holds'"
+        ).fetchone()
+        else {}
+    )
 
     stamp = today.isoformat()
     new = max(0, 2 - sum(d == stamp for d in prior.values()))
@@ -243,11 +257,15 @@ def report(
                 money,
                 "Hold • verify aliases and parent account",
                 (
-                    entry["status"] + " • candidate only " + entry["url"]
+                    holds.get(r["id"], entry["status"])
+                    + " • candidate only "
+                    + entry["url"]
                     if entry["url"]
                     else entry["status"] + " • hold"
                 )
                 if entry
+                else holds[r["id"]]
+                if r["id"] in holds
                 else "Reviewed directory • pending checks"
                 if r["source_item_id"] in SITES
                 else "Needs verified nonprofit directory and staff"

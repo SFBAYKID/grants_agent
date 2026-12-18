@@ -336,7 +336,7 @@ def stage(conn: sqlite3.Connection, seq: sqlite3.Row, now: datetime) -> None:
             question = (
                 "Would it help to compare access control options for the project?"
                 if wave == 2
-                else "Who should we speak with about the district’s campus security priorities?"
+                else "Who should we speak with about your organization’s security priorities?"
             )
             body = f"Hi {person['first']},\n\nI’m following up with your team about the {seq['program']} award at {school}. {question}\n\nIf you’d prefer no further emails from Monarch Connected, just reply and let me know."
         signer = next(r.name for r in roster.identities() if r.slack_id == seq["owner"])

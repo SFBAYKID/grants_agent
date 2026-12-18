@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+from typing import TYPE_CHECKING
+
 from dataclasses import dataclass
 from datetime import date
 from urllib.parse import urlsplit
@@ -21,13 +23,17 @@ from .record_semantics import semantics_for
 from .reviewed_awards import is_reviewed_award
 
 
+if TYPE_CHECKING:
+    from .school_directory import Directory
+
+
 class ResearchHold(ValueError):
     """Explain why a school cannot advance without claiming it is a noncustomer."""
 
 
 @dataclass(frozen=True)
 class School:
-    """One awardee bound to its official NCES website and current award event."""
+    """One awardee bound to a corroborated domain and current award event."""
 
     name: str
     state: str
@@ -37,15 +43,14 @@ class School:
 
 
 def school_for(
-    conn: sqlite3.Connection, lead_id: int, today: date, *, directory: bool = False
+    conn: sqlite3.Connection,
+    lead_id: int,
+    today: date,
+    *,
+    site: Directory | None = None,
 ) -> School:
     """Reject unverified, historical, search-only and unbound awards before research."""
     row = db.get_lead(conn, lead_id)
-    site = None
-    if row and directory:
-        from .school_directory import directory_for
-
-        site = directory_for(row)
     if row is None or not (
         (
             site
@@ -78,7 +83,7 @@ def school_for(
         JOIN source_observations o ON o.id=e.observation_id AND o.lead_id=e.lead_id
         JOIN leads l ON l.id=e.lead_id JOIN runs r ON r.id=l.last_confirmed_run_id
         WHERE e.id=? AND e.lead_id=? AND o.verification_status='verified' AND (?=0 OR (o.source=l.source AND o.source_item_id=l.source_item_id AND o.source_locator=e.source_locator))""",
-        (row["current_event_id"], lead_id, int(directory)),
+        (row["current_event_id"], lead_id, int(site is not None)),
     ).fetchone()
     try:
         age = (today - date.fromisoformat(str(row["last_confirmed_at"])[:10])).days
