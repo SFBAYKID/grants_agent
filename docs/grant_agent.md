@@ -213,3 +213,14 @@ carries the Constitution (`CLAUDE.md`) on its sleeve: **honest, human-in-the-loo
   `app_mention` and `message` callbacks, including a natural threaded follow-up and receipt deduplication.
   A remote human-authored Socket Mode event is still `needs-testing` because local Slack UI control is
   not approved.
+
+## Live security grant campaign card
+
+Run `python -m grant_watch.campaign_status THREADS REPLIES RECEIPT` in the same environment as
+delivery preflight. The first two paths are the pilot monitor manifest and reply ledger.
+Use a dedicated absolute private JSON receipt outside the checkout. Default mode previews
+without Slack. Use `--launch` once and schedule `--refresh` every ten minutes under flock.
+Reconcile a lost launch receipt in Slack before any retry. Updates edit only the recorded parent
+in #grant_bot. The artwork stays separate. Counts combine the four reconciled pilot sends
+with production directory receipts. Queued drafts still require final checks. Times are Pacific
+windows, not appointments. Positive replies count confirmed interested thread handoffs only.
