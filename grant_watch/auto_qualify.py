@@ -84,7 +84,7 @@ def run(conn: sqlite3.Connection, now: datetime, limit: int, execute: bool) -> i
     print("Candidate domains", len(queue))
     if not queue:
         return 0
-    grant_feed.load(now)
+    grant_feed.load()
     if execute:
         neverbounce.ready()
     prepared = 0

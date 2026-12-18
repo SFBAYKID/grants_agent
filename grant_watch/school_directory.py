@@ -157,7 +157,7 @@ def screen(
     else:
         people = public_staff.staff(row, site.url, site.domain)
     addresses = [p["email"] for p in people]
-    if grant_feed.blocked(grant_feed.load(now), addresses) or any(
+    if grant_feed.blocked(grant_feed.load(), addresses) or any(
         conn.execute(
             "SELECT 1 FROM school_suppressions WHERE address=?", (address,)
         ).fetchone()

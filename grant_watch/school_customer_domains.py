@@ -65,7 +65,7 @@ def _read(path: Path) -> tuple[datetime, dict[str, str]]:
 def load_domains(now: datetime | None = None) -> set[str] | dict:
     """Return the proven domain set for one research or delivery boundary."""
     if os.getenv(grant_feed.ENV):
-        result = grant_feed.load(now or datetime.now(timezone.utc))
+        result = grant_feed.load(now)
         if not os.getenv("GRANT_SCHOOL_CUSTOMER_DOMAINS_PATH"):
             return result
     stamp, domains = _read(_path())

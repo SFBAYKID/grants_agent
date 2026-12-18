@@ -94,3 +94,23 @@ def test_missing_source(tmp_path: Path) -> None:
     bad["customer_at"] = (NOW - timedelta(hours=37)).isoformat()
     with pytest.raises(ValueError):
         feed.validate(bad, NOW)
+
+
+def test_refresh_mid_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a refresh, reject stale and future snapshots relative to the read time."""
+    from unittest.mock import Mock
+
+    target = tmp_path / "snapshot.json"
+    checked = NOW + timedelta(minutes=5)
+    data = dict(fixture(tmp_path), checked_at=checked.isoformat())
+    feed.receive(target, json.dumps(data).encode(), checked)
+    monkeypatch.setenv(feed.ENV, str(target))
+    clock = Mock(wraps=datetime)
+    monkeypatch.setattr(feed, "datetime", clock)
+    with pytest.raises(ValueError, match="Expired feed"):
+        feed.load(NOW)
+    clock.now.return_value = checked + timedelta(seconds=1)
+    assert feed.blocked(feed.load(), ["stop@school.edu"])
+    clock.now.return_value = checked + timedelta(minutes=15, seconds=1)
+    with pytest.raises(ValueError, match="Expired feed"):
+        feed.load()

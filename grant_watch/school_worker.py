@@ -357,7 +357,9 @@ def execute_step(
         else:
             school = sequence.current_school(conn, seq, now)
         prospects.clear_customer_check(school, step["recipient"])
-        suppression(conn, seq, [c["email"] for c in json.loads(seq["contacts"])], now)
+        suppression(
+            conn, seq, [c["email"] for c in json.loads(seq["contacts"])], clock()
+        )
         # Verification was purchased at research approval. Never recharge on send:
         # a fresh cached verdict is mandatory even when an approval was delayed.
         # Each wave goes to its new recipient only. Prior recipients have

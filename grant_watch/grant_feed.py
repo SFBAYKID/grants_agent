@@ -136,14 +136,16 @@ def receive(path: Path, raw: bytes, now: datetime) -> None:
         os.replace(out.name, path)
 
 
-def load(now: datetime) -> dict:
+def load(now: datetime | None = None) -> dict:
     """Read a private fresh snapshot for a decision on Grant."""
     from .paid_provider_authority import _private_file
 
     path = Path(os.environ[ENV])
     _private_file(path)
     data = json.loads(path.read_bytes())
-    validate(data, now)
+    # A long qualification job may span multiple atomic publisher refreshes.
+    # Read the clock after the snapshot, independently of batch creation.
+    validate(data, now if now is not None else datetime.now(timezone.utc))
     return data
 
 
