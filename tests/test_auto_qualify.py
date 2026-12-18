@@ -362,3 +362,48 @@ def test_confirmed_history(
     else:
         auto.neverbounce.verify.assert_not_called()
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Buildings & Grounds Manager",
+        "Facilities & Operations Manager",
+        "District Technology Coordinator",
+    ],
+)
+def test_department_owner(title: str) -> None:
+    """Accept published facilities and technology roles with one exact matching mailbox."""
+    tag = staff.BeautifulSoup(
+        f'<div>Mary Smith, {title}<a href="mailto:msmith@school.org">msmith@school.org</a></div>',
+        "html.parser",
+    ).a
+    assert staff.person(tag, "school.org")["title"] == title
+    assert staff.person(tag, "other.org") is None
+    assert seq.role(title) == 1
+    assert staff.level(title)[1] == 1
+
+
+def test_open_district_window() -> None:
+    """Older district awards require documented open dates, positive amounts, and bounded history."""
+    from grant_watch.school_awards import eligible
+
+    def open_at(day: str, end: str | None, amount: float = 1000) -> bool:
+        """Evaluate a historical 16.710 obligation."""
+        return eligible(
+            NOW.date(),
+            day,
+            "usaspending:16.710",
+            "SVPP",
+            "award_obligated",
+            amount,
+            end,
+            1,
+            1,
+        )
+
+    assert open_at("2024-09-30", "2027-09-30")
+    assert not open_at("2024-09-30", "2026-09-30")
+    assert not open_at("2024-09-30", None)
+    assert not open_at("2024-09-30", "2027-09-30", 0)
+    assert not open_at("2021-12-23", "2027-09-30")

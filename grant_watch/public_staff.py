@@ -42,6 +42,22 @@ FUNCTIONS = (
     "information technology",
     "it",
 )
+# Starting paths never identify a person. Each site must first match live
+# NCES evidence, then identify the awardee on the exact published host.
+DEPARTMENTS = {
+    "www.whitnall.com": "/district-link/about/business-services/facilities",
+    "www.sheridan.k12.or.us": "/our-district/contact-us/",
+    "www.kentoncityschools.org": "/kcs_staff/brett-purcell/",
+    "www.clintondaleschools.net": "/departments/technology",
+    "www.mounthorebschools.org": "/district/departments/technology-services",
+    "www.shontoprep.org": "/page/tech-department",
+    "www.gobles.org": "/page/key-contacts/",
+    "www.riddleschooldistrict.com": "/staff",
+    "www.maschiefs.org": "/Staff",
+    "www.greatriverschool.org": "/staff-faculty-directory-org-chart",
+    "www.floyd.kyschools.us": "/technology-home",
+    "www.northtippah.org": "/departments/technology-office",
+}
 EXECUTIVES = {
     "superintendent",
     "superintendent of schools",
@@ -201,7 +217,21 @@ def identity(row: sqlite3.Row, soup: BeautifulSoup) -> str:
 
 def level(title: str) -> tuple[str, int, int] | None:
     """Accept only exact operational job titles. Managers precede coordinators."""
-    value = title.casefold()
+    value = title.casefold().removeprefix("district ")
+    if value in {
+        "buildings & grounds manager",
+        "buildings and grounds manager",
+        "facilities & operations manager",
+        "facilities and operations manager",
+        "operations & facilities manager",
+    }:
+        return "facilities", 1, 0
+    if value in {
+        "school safety coordinator",
+        "safety and security coordinator",
+        "safety & security coordinator",
+    }:
+        return "security", 1, 1
     if value in EXECUTIVES:
         return "executive", 3, 0
     for team in FUNCTIONS:
@@ -229,6 +259,16 @@ def person(link: Tag, domain: str) -> dict[str, str] | None:
         ):
             break
         lines = [" ".join(t.split()) for t in parent.stripped_strings]
+        # Some district contact cards use "First Last, Job Title" on one line.
+        lines = [
+            part
+            for line in lines
+            for part in (
+                line.rsplit(", ", 1)
+                if ", " in line and level(line.rsplit(", ", 1)[1])
+                else [line]
+            )
+        ]
         roles = [t for t in lines if level(t)]
         if not roles:
             continue
@@ -296,7 +336,12 @@ def select(contacts: list[dict[str, str]], church: bool) -> list[dict[str, str]]
 
 def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
     """Visit the corroborated campus and at most two same-host staff links. Never execute scripts."""
-    pages = [url]
+    host = urlsplit(url).hostname or ""
+    pages = [
+        urljoin(url, DEPARTMENTS[host])
+        if row["source"] in PRIME and host in DEPARTMENTS
+        else url
+    ]
     found: dict[tuple[str, str, str], dict[str, str]] = {}
     for index, page in enumerate(pages):
         try:
@@ -326,7 +371,7 @@ def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
         if index == 0:
             proof = identity(row, soup)
             for link in soup.select("a[href]"):
-                target = urljoin(url, link["href"]).split("#")[0]
+                target = urljoin(page, link["href"]).split("#")[0]
                 if (
                     len(pages) < 3
                     and target not in pages

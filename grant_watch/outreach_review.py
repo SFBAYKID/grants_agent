@@ -79,7 +79,7 @@ def research(
         AND {PROACTIVE_SOURCE_PREDICATE} AND {UNCLAIMED_LEAD_PREDICATE}
         ORDER BY e.occurred_on DESC,l.id""",
         (
-            (today - timedelta(days=548)).isoformat(),
+            (today - timedelta(days=school_awards.DISTRICT_DAYS)).isoformat(),
             today.isoformat(),
             today.isoformat(),
         ),
@@ -205,7 +205,11 @@ def report(
     )
 
     stamp = today.isoformat()
-    new = max(0, 2 - sum(d == stamp for d in prior.values()))
+    new = (
+        max(0, 2 - sum(d == stamp for d in prior.values()))
+        if today.weekday() < 5
+        else 0
+    )
     research_tab = [
         [
             f"Grant  /  {stamp}",
@@ -273,10 +277,11 @@ def report(
                 "Hold • verify aliases and parent account",
                 (
                     holds.get(r["id"], entry["status"])
-                    + " • candidate only "
-                    + entry["url"]
-                    if entry["url"]
-                    else entry["status"] + " • hold"
+                    + (
+                        " • candidate only " + entry["url"]
+                        if entry["url"]
+                        else " • hold"
+                    )
                 )
                 if entry
                 else holds[r["id"]]
@@ -476,10 +481,8 @@ def main() -> None:
             print(
                 f"Offline preview before customer checks: {len(research(conn, today, set(), set()))} organizations"
             )
-        elif today.weekday() < 5:
-            publish(conn, today)
         else:
-            print("Weekend: no refresh")
+            publish(conn, today)
 
 
 if __name__ == "__main__":

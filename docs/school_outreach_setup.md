@@ -167,11 +167,16 @@ before each wave. Changes stop delivery. The original Loretto pilot remains sepa
 Directory outreach reviews untried organizations newest first, then retries expired holds
 in order of retry date. The tracker displays up to 900 research rows. Qualification scans
 beyond that display limit. The new-award Slack alert cutoff remains unchanged.
-For older USAspending obligations, NSGP research goes back 365 days and SVPP up to 548 days
+For older USAspending obligations, NSGP research goes back 365 days and SVPP up to three years
 when the documented spending window remains open. Older obligations must have a positive
 amount. Only the paired historical import flags on dated obligations are accepted alongside
 normal records. Suppression alone, stale confirmation, expired funding and contact blocks
 still stop outreach. First contact asks whether planning is ongoing.
+
+Discovery and qualification may run on weekends. The review publisher continues refreshing
+actual activity while adding role-only examples on weekdays. Sending remains weekday only.
+A district department path is only a starting point on the exact NCES host. Confirm
+the organization name, published named role and email and repeat these checks before mail.
 
 The shared worker releases slots from 8 a.m. Pacific at the day's average interval.
 A five-minute polling delay does not move all subsequent slots. An independent minimum

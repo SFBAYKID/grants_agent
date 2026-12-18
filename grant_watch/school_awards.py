@@ -2,6 +2,8 @@
 
 from datetime import date
 
+DISTRICT_DAYS = 3 * 365 + 1
+
 
 def eligible(
     today: date,
@@ -42,5 +44,5 @@ def eligible(
         program == "SVPP"
         and source in {"usaspending:16.071", "usaspending:16.710"}
         and end is not None
-        and age <= 548
+        and age <= DISTRICT_DAYS
     )
