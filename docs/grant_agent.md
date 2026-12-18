@@ -219,8 +219,16 @@ carries the Constitution (`CLAUDE.md`) on its sleeve: **honest, human-in-the-loo
 Run `python -m grant_watch.campaign_status THREADS REPLIES RECEIPT` in the same environment as
 delivery preflight. The first two paths are the pilot monitor manifest and reply ledger.
 Use a dedicated absolute private JSON receipt outside the checkout. Default mode previews
-without Slack. Use `--launch` once and schedule `--refresh` every ten minutes under flock.
-Reconcile a lost launch receipt in Slack before any retry. Updates edit only the recorded parent
+without Slack. The original pilot already has a receipt. Schedule `--sync` every ten minutes under flock.
+Reconcile a lost launch receipt in Slack before any retry. Updates edit each campaign’s own recorded parent
 in #grant_bot. The artwork stays separate. Counts combine the four reconciled pilot sends
 with production directory receipts. Queued drafts still require final checks. Times are Pacific
 windows, not appointments. Positive replies count confirmed interested thread handoffs only.
+
+Each new production enrollment run gets a separate card per funding program. Both enrollment
+loops share one exact UTC creation timestamp across the run. Single enrollments use their own
+timestamp. A campaign appears after at least one contact list or email wave is ready. Research
+quotes, spreadsheet samples, CRM lists and playground runs do not launch cards. The original
+pilot keeps its manual receipts and Loretto sequence. Every subsequent campaign has a separate
+receipt beside the pilot JSON, keyed by the full run timestamp and program. Back up the receipt
+directory together. The legacy --launch and --refresh commands address the pilot alone.

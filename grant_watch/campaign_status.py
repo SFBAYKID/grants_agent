@@ -1,4 +1,4 @@
-"""One live Grant campaign card, independent of delivery. Preview unless explicitly launched or refreshed."""
+"""Live campaign cards for Grant. Only the scheduled sync can launch new batch cards."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ from .paid_provider_authority import _private_file
 from .school_outreach import PRODUCTION
 from .school_sequence import WORKSPACE
 
+# The one native sequence already included in the original four-receipt pilot card.
+PILOT_SEQUENCE = "9acbf6ee26b7032cb010d66f827397cc"
 BOT = "U0BH0ESRJ4W"
 # Digest of the four distinct Gmail thread IDs reconciled against the Dec 17 send receipts.
 PILOT_DIGEST = "642b8ef86d44c8be379a5e44dbcf49d4b04a287965760b84a7bc0989a8f661f0"
@@ -39,6 +41,7 @@ class Wave:
     drafts: int = 0
     uncertain: int = 0
     held: int = 0
+    review: int = 0
 
     def line(self, number: int) -> str:
         """Keep the two most recent delivery dates and roll up earlier sends."""
@@ -50,6 +53,7 @@ class Wave:
         for count, label in (
             (self.drafts, "queued"),
             (self.held, "held"),
+            (self.review, "awaiting approval"),
             (self.uncertain, "unconfirmed"),
         ):
             if count:
@@ -77,14 +81,21 @@ def pilot(threads: Path, state: Path) -> tuple[int, int]:
 
 
 def snapshot(
-    conn: sqlite3.Connection, pilot_counts: tuple[int, int]
+    conn: sqlite3.Connection,
+    pilot_counts: tuple[int, int],
+    members: tuple[str, ...] = (PILOT_SEQUENCE,),
 ) -> tuple[list[Wave], int]:
-    """Read only production directory activity. Research rows and examples never count."""
+    """Read only this production cohort. No cross-campaign receipts or example waves."""
     waves = [Wave() for _ in range(3)]
-    waves[0].sent[date(2026, 12, 17)] = pilot_counts[0]
-    for row in conn.execute("""SELECT s.wave,s.state,s.sent_at,s.message_id,q.state AS campaign,q.reason
+    if pilot_counts[0]:
+        waves[0].sent[date(2026, 12, 17)] = pilot_counts[0]
+    ids = json.dumps(members)
+    for row in conn.execute(
+        """SELECT s.wave,s.state,s.sent_at,s.message_id,q.state AS campaign,q.reason
       FROM school_steps s JOIN school_sequences q ON q.id=s.sequence_id
-      WHERE q.mode='production' AND q.district LIKE 'directory:%' AND s.wave BETWEEN 1 AND 3"""):
+      WHERE q.mode='production' AND q.id IN (SELECT value FROM json_each(?)) AND s.wave BETWEEN 1 AND 3""",
+        (ids,),
+    ):
         wave = waves[row["wave"] - 1]
         if row["state"] == "done" and row["sent_at"] and row["message_id"]:
             when = datetime.fromisoformat(row["sent_at"])
@@ -94,15 +105,20 @@ def snapshot(
         elif row["state"] in {"sending", "done"}:
             wave.uncertain += 1
         elif row["campaign"] == "active":
-            if row["state"] == "draft" and not row["reason"]:
+            if row["state"] in {"review", "posting"}:
+                wave.review += 1
+            elif row["state"] in {"approved", "draft"} and not row["reason"]:
                 wave.drafts += 1
             else:
                 wave.held += 1
-    positive = conn.execute("""SELECT count(DISTINCT n.thread_id) FROM school_notifications n
-       JOIN school_sequences q ON q.id=n.sequence_id WHERE q.mode='production'
-       AND q.district LIKE 'directory:%' AND n.state='posted' AND n.posted_ts IS NOT NULL""").fetchone()[
-        0
-    ]
+    positive = conn.execute(
+        """SELECT count(*) FROM (
+      SELECT DISTINCT n.mailbox,n.thread_id FROM school_notifications n
+      JOIN school_sequences q ON q.id=n.sequence_id WHERE q.mode='production'
+      AND q.id IN (SELECT value FROM json_each(?)) AND n.state='posted'
+      AND n.posted_ts<>'' AND n.thread_id<>'')""",
+        (ids,),
+    ).fetchone()[0]
     return waves, positive + pilot_counts[1]
 
 
@@ -120,7 +136,14 @@ def window(now: datetime) -> str:
 
 
 def render(
-    waves: list[Wave], positive: int, holds: list[str], now: datetime, sheet: str
+    waves: list[Wave],
+    positive: int,
+    holds: list[str],
+    now: datetime,
+    sheet: str,
+    *,
+    title: str = "",
+    phase: str = "",
 ) -> str:
     """Use a short status and the pinned Grant sheet. No names or inbox data."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{25,100}", sheet):
@@ -137,7 +160,20 @@ def render(
     )
     if holds == ["fleet"] and not any(w.uncertain or w.held for w in waves):
         light = ":large_green_circle: *Pilot active*"
-    lines = [f"{light} · *School & nonprofit security grants*", ""]
+    if title:
+        if any(w.uncertain for w in waves):
+            light = ":large_yellow_circle: *Confirming delivery*"
+        elif phase == "Stopped":
+            light = ":red_circle: *Stopped*"
+        elif phase == "Monitoring replies":
+            light = ":large_green_circle: *Monitoring replies*"
+        elif any(w.review for w in waves):
+            light = ":large_yellow_circle: *Awaiting approval*"
+        elif paused:
+            light = ":large_yellow_circle: *Sending on hold*"
+        else:
+            light = f":large_green_circle: *{phase}*"
+    lines = [f"{light} · *{title or 'School & nonprofit security grants'}*", ""]
     lines.extend(w.line(i) for i, w in enumerate(waves, 1))
     lines += ["", f"*Interested replies* · {positive or 'None yet'}"]
     if any(w.drafts for w in waves):
@@ -149,11 +185,14 @@ def render(
             else ""
         )
         lines.append(note + window(now))
-    if holds and not any(w.drafts for w in waves):
+    if holds and not title and not any(w.drafts for w in waves):
         lines.append("Automatic sends paused.")
-    lines.append(
-        f"<https://docs.google.com/spreadsheets/d/{sheet}|Sheet>  ·  <https://docs.google.com/spreadsheets/d/{sheet}/edit#gid=17|Pilot>"
-    )
+    links = f"<https://docs.google.com/spreadsheets/d/{sheet}|Sheet>"
+    if not title:
+        links += (
+            f"  ·  <https://docs.google.com/spreadsheets/d/{sheet}/edit#gid=17|Pilot>"
+        )
+    lines.append(links)
     return "\n".join(lines)
 
 
@@ -192,8 +231,14 @@ def publish(client: WebClient, path: Path, text: str, launch: bool) -> str:
         if identity.get("team_id") != WORKSPACE or identity.get("user_id") != BOT:
             raise ValueError("Expected Grant")
         attachment = {
-            "color": "#ECB22E" if text.startswith(":large_yellow") else "#2EB67D",
-            "fallback": "Grant · School and nonprofit security grants",
+            "color": "#E01E5A"
+            if text.startswith(":red_circle:")
+            else "#ECB22E"
+            if text.startswith(":large_yellow")
+            else "#2EB67D",
+            "fallback": "Grant · " + text.splitlines()[0].split(" · ", 1)[-1].strip("*")
+            if " · " in text.splitlines()[0]
+            else "Grant campaign",
             "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}],
         }
         if stamp:
@@ -223,6 +268,120 @@ def publish(client: WebClient, path: Path, text: str, launch: bool) -> str:
         return ts
 
 
+@dataclass(frozen=True)
+class Batch:
+    """A single production enrollment run for one funding program."""
+
+    program: str
+    created: str
+    members: tuple[str, ...]
+    phase: str
+
+    def receipt(self, parent: Path) -> Path:
+        """Use immutable run identity, never list position or membership count."""
+        key = hashlib.sha256(
+            json.dumps([self.created, self.program]).encode()
+        ).hexdigest()
+        return parent.with_name(f"{parent.stem}-batch-{key}.json")
+
+    def title(self) -> str:
+        """Render a Pacific launch label without injecting external markup into Slack."""
+        moment = datetime.fromisoformat(self.created)
+        if moment.tzinfo is None:
+            raise ValueError("Enrollment timestamp needs timezone")
+        local = moment.astimezone(school_drip.PACIFIC)
+        name = (
+            " ".join(re.sub(r"[^a-zA-Z0-9 /()-]", " ", self.program).split())[:65]
+            or "Security grants"
+        )
+        return f"{name} · {local:%b} {local.day}, {local:%Y · %I:%M%p} PT"
+
+
+def batches(conn: sqlite3.Connection) -> list[Batch]:
+    """Both enrollment loops pass one exact UTC instant to every member of a run."""
+    groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
+    for row in conn.execute(
+        """SELECT q.id,q.program,q.created_at,q.state,
+       CASE WHEN json_valid(q.contacts) THEN json_array_length(q.contacts)>0 ELSE 0 END AS ready,
+       EXISTS(SELECT 1 FROM school_steps s WHERE s.sequence_id=q.id AND s.wave>0) AS started
+       FROM school_sequences q WHERE q.mode='production' AND q.id<>?
+       ORDER BY q.created_at,q.program,q.id""",
+        (PILOT_SEQUENCE,),
+    ):
+        groups.setdefault((row["program"], row["created_at"]), []).append(row)
+    result = []
+    for (program, created), rows in groups.items():
+        active = [
+            r for r in rows if r["state"] == "active" and (r["started"] or r["ready"])
+        ]
+        # Mere research quotes and generated sheet examples aren't live launches.
+        if not any(r["started"] or r["ready"] for r in rows):
+            continue
+        if active:
+            phase = "Active" if any(r["started"] for r in active) else "Preparing"
+        else:
+            phase = (
+                "Stopped"
+                if all(
+                    r["state"] == "stopped" for r in rows if r["started"] or r["ready"]
+                )
+                else "Monitoring replies"
+            )
+        result.append(Batch(program, created, tuple(r["id"] for r in rows), phase))
+    return result
+
+
+def sync(threads: Path, replies: Path, receipt: Path) -> None:
+    """Isolate failures per campaign. Keep the pilot on its existing message forever."""
+    if not receipt.is_absolute():
+        raise ValueError("Use a private absolute receipt path")
+    with receipt.with_suffix(".sync.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        now = datetime.now(timezone.utc)
+        holds = school_preflight.holds(now)
+        sheet = outreach_review.tracker_id()
+        client = WebClient(token=os.environ["SLACK_BOT_TOKEN"], retry_handlers=[])
+        cards: list[tuple[Path, str]] = []
+        errors = 0
+        with closing(db.connect_readonly()) as conn:
+            conn.execute("BEGIN")
+            try:
+                waves, count = snapshot(conn, pilot(threads, replies))
+                cards.append((receipt, render(waves, count, holds, now, sheet)))
+            except Exception as exc:
+                print("Pilot status unavailable", type(exc).__name__)
+                errors += 1
+            for group in batches(conn):
+                try:
+                    path = group.receipt(receipt)
+                    waves, count = snapshot(conn, (0, 0), group.members)
+                    cards.append(
+                        (
+                            path,
+                            render(
+                                waves,
+                                count,
+                                holds,
+                                now,
+                                sheet,
+                                title=group.title(),
+                                phase=group.phase,
+                            ),
+                        )
+                    )
+                except Exception as exc:
+                    print("Campaign status unavailable", type(exc).__name__)
+                    errors += 1
+        for path, text in cards:
+            try:
+                print("Grant card", publish(client, path, text, launch=path != receipt))
+            except Exception as exc:
+                print("Check card", path.name, type(exc).__name__)
+                errors += 1
+        if errors:
+            raise RuntimeError(f"{errors} campaign status errors")
+
+
 def main() -> None:
     """Preview, launch once, or refresh from the same private production environment."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -231,8 +390,16 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--launch", action="store_true")
     mode.add_argument("--refresh", action="store_true")
+    mode.add_argument(
+        "--sync",
+        action="store_true",
+        help="Publish new production batches and update existing cards.",
+    )
     args = parser.parse_args()
     load_dotenv()
+    if args.sync:
+        sync(args.threads, args.replies, args.receipt)
+        return
     now = datetime.now(timezone.utc)
     with closing(db.connect_readonly()) as conn:
         conn.execute("BEGIN")
