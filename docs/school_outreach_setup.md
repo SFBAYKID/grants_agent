@@ -133,3 +133,12 @@ tracker shows queued text on the appropriate wave tab. Never infer other recipie
 When delivery preflight is held or outside the window, use
 `python -m grant_watch.school_worker --monitor-only --execute` under the same lock with sending
 disabled. It reads only attempted directory sequences and exits before staging or dispatch.
+
+## Free site research
+
+Run `python -m grant_watch.free_sites --execute` on weekdays under a lock, before tracker refresh.
+Set GRANT_SITE_CACHE to the same private absolute JSON file in both jobs. The default batch
+checks up to 40 uncached organizations, with seven-day reuse. Direct candidate pages and the
+public Wikidata official website field feed a read-only Beautiful Soup pass. No paid search,
+model calls, automated domain promotion or recipient enrollment. The tracker displays candidates
+and review holds in Contact status. A website or same-domain address alone cannot authorize mail.

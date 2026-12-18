@@ -171,6 +171,9 @@ def report(
 ) -> list[Grid]:
     """Retain eligible reviews and add two more per weekday, idempotently."""
     from .school_directory import SITES
+    from .free_sites import saved
+
+    sites = saved(today)
 
     stamp = today.isoformat()
     new = max(0, 2 - sum(d == stamp for d in prior.values()))
@@ -230,6 +233,7 @@ def report(
             if isinstance(r["amount"], (float, int))
             else "Unknown"
         )
+        entry = sites.get(r["source"] + "|" + r["state"] + "|" + _key(r["entity_name"]))
         research_tab.append(
             [
                 name,
@@ -238,7 +242,13 @@ def report(
                 r["program"],
                 money,
                 "Hold • verify aliases and parent account",
-                "Reviewed directory • pending checks"
+                (
+                    entry["status"] + " • candidate only " + entry["url"]
+                    if entry["url"]
+                    else entry["status"] + " • hold"
+                )
+                if entry
+                else "Reviewed directory • pending checks"
                 if r["source_item_id"] in SITES
                 else "Needs verified nonprofit directory and staff"
                 if r["source"] == "usaspending-subaward:97.008"
