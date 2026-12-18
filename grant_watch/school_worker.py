@@ -187,13 +187,11 @@ def claim_send(
             raise prospects.ResearchHold("This recipient is suppressed.")
         overlap = conn.execute(
             """SELECT 1 FROM school_steps s JOIN school_sequences q ON q.id=s.sequence_id
-            WHERE q.mode=? AND q.id<>? AND s.recipient=? AND s.state IN ('sending','done') LIMIT 1""",
-            (seq["mode"], seq["id"], step["recipient"]),
+            WHERE q.mode=? AND s.token<>? AND (q.mode='production' OR q.id<>?) AND lower(s.recipient)=lower(?) AND s.state IN ('sending','done') LIMIT 1""",
+            (seq["mode"], step["token"], seq["id"], step["recipient"]),
         ).fetchone()
         if overlap:
-            raise prospects.ResearchHold(
-                "Another Grant district campaign already contacted this recipient."
-            )
+            raise prospects.ResearchHold("Grant already contacted this recipient.")
         used = conn.execute(
             """SELECT COUNT(*) FROM school_steps s JOIN school_sequences q ON q.id=s.sequence_id
             WHERE q.sender=? AND s.wave>0 AND s.started_at>=?""",
@@ -255,6 +253,19 @@ def autonomous(conn: sqlite3.Connection, seq: sqlite3.Row, step: sqlite3.Row) ->
             return False
     people = json.loads(seq["contacts"])
     index = step["wave"] - 1
+    if (
+        seq["district"].startswith("directory:")
+        and people
+        and people[0].get("evidence")
+    ):
+        from .public_staff import level
+
+        ranks = [(level(p["title"]) or ("", 0, 0))[1] for p in people]
+        roles_valid = ranks in ([1], [2], [1, 2], [1, 3], [2, 3], [1, 2, 3])
+    else:
+        roles_valid = all(
+            sequence.role(p["title"]) == i + 1 for i, p in enumerate(people)
+        )
     return bool(
         prior
         and (
@@ -263,24 +274,14 @@ def autonomous(conn: sqlite3.Connection, seq: sqlite3.Row, step: sqlite3.Row) ->
             else prior["approved_by"] == seq["owner"]
         )
         and len(people) > index
+        and roles_valid
         and all(
-            (
-                sequence.role(p["title"]) == i + 1
-                or (
-                    i == 2
-                    and seq["district"].startswith("directory:")
-                    and p.get("evidence")
-                    and p["title"].casefold()
-                    in {"executive director", "head of school", "senior pastor"}
-                )
-            )
-            and p["verdict"] == "valid"
-            and not drip.pilot_domain(p["email"])
-            for i, p in enumerate(people)
+            p["verdict"] == "valid" and not drip.pilot_domain(p["email"])
+            for p in people
         )
         and people[index]["email"] == step["recipient"]
         and people[index]["verdict"] == "valid"
-        and len({p["email"] for p in people}) == len(people)
+        and len({p["email"].casefold() for p in people}) == len(people)
     )
 
 
@@ -359,15 +360,9 @@ def execute_step(
         suppression(conn, seq, [c["email"] for c in json.loads(seq["contacts"])], now)
         # Verification was purchased at research approval. Never recharge on send:
         # a fresh cached verdict is mandatory even when an approval was delayed.
-        copies = (
-            tuple(p["email"] for p in json.loads(seq["contacts"])[: step["wave"] - 1])
-            if automatic
-            else ()
-        )
-        for address in copies:
-            prospects.clear_customer_check(school, address)
-            if neverbounce.cached(address) != "valid":
-                raise prospects.ResearchHold("A copied mailbox needs verification.")
+        # Each wave goes to its new recipient only. Prior recipients have
+        # already received their one message, even when a role was skipped.
+        copies: tuple[str, ...] = ()
         if neverbounce.cached(step["recipient"]) != "valid":
             raise prospects.ResearchHold("The mailbox verification has expired.")
         if check_inbox(conn, seq, boxes):

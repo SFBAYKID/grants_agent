@@ -246,7 +246,7 @@ def report(
                 [
                     "Organization",
                     "To • role",
-                    "CC roles or queued sender",
+                    "Queued sender",
                     "Subject",
                     "Proposed email",
                     "Review date",
@@ -305,7 +305,7 @@ def report(
                     [
                         name,
                         ROLES[wave - 1],
-                        ", ".join(ROLES[: wave - 1]) or "—",
+                        "—",
                         subject,
                         body,
                         review,

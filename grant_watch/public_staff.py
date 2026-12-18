@@ -45,6 +45,11 @@ FUNCTIONS = (
 # Starting paths never identify a person. Each site must first match live
 # NCES evidence, then identify the awardee on the exact published host.
 DEPARTMENTS = {
+    "www.sabinalisd.net": "/staff-directory",
+    "www.susd.k12.or.us": "/superintendent-office/",
+    "www.lorainschools.org": "/departments/school-safety-security",
+    "www.geneseocsd.org": "/technology-home",
+    "www.greensburgsalem.org": "/about/administration",
     "www.whitnall.com": "/district-link/about/business-services/facilities",
     "www.sheridan.k12.or.us": "/our-district/contact-us/",
     "www.kentoncityschools.org": "/kcs_staff/brett-purcell/",
@@ -205,6 +210,14 @@ def identity(row: sqlite3.Row, soup: BeautifulSoup) -> str:
     if len(name.split()) < 2:
         raise ResearchHold("Insufficient organization name.")
     expanded = text.replace(" umc ", " united methodist church ")
+    if row["source"] in PRIME:
+        # NCES also confirms the exact district and host. Normalize common
+        # district labels, but retain every unique name word and jurisdiction.
+        if re.search(r" school district #[0-9]+$", row["entity_name"], re.I):
+            name = re.sub(r" school district [0-9]+$", " school district", name)
+        expanded = expanded.replace(" isd ", " independent school district ").replace(
+            " usd ", " unified school district "
+        )
     if f" {name} " not in expanded:
         raise ResearchHold("Organization name not confirmed.")
     if row["source"] == SUB:
@@ -259,6 +272,10 @@ def person(link: Tag, domain: str) -> dict[str, str] | None:
         ):
             break
         lines = [" ".join(t.split()) for t in parent.stripped_strings]
+        lines = [
+            re.sub(r" +\d{3}-\d{3}-\d{4}(?: (?:x|ext\.?) *\d+)?$", "", line)
+            for line in lines
+        ]
         # Some district contact cards use "First Last, Job Title" on one line.
         lines = [
             part
@@ -298,7 +315,7 @@ def person(link: Tag, domain: str) -> dict[str, str] | None:
 
 
 def select(contacts: list[dict[str, str]], church: bool) -> list[dict[str, str]]:
-    """Start only with one operational owner and escalate along the same team without gaps."""
+    """Prefer a manager, fall back to one director and skip absent roles."""
     candidates = {}
     for p in contacts:
         rank = level(p["title"])
@@ -309,7 +326,12 @@ def select(contacts: list[dict[str, str]], church: bool) -> list[dict[str, str]]
         if leads:
             break
     else:
-        raise ResearchHold("No named operating lead.")
+        leads = [
+            p for (_, rank, _), group in candidates.items() if rank == 2 for p in group
+        ]
+        if not leads:
+            raise ResearchHold("No named operating lead.")
+        team = ""
     if len(leads) != 1:
         raise ResearchHold("Ambiguous operational lead.")
     people = [leads[0]]
@@ -323,7 +345,7 @@ def select(contacts: list[dict[str, str]], church: bool) -> list[dict[str, str]]
             else p["title"].lower() != "senior pastor"
         )
     ]
-    for group in (heads, executives):
+    for group in [heads, executives] if heads else [executives]:
         if len(group) != 1 or any(
             p["email"] == group[0]["email"]
             or p["name"].casefold() == group[0]["name"].casefold()
@@ -343,6 +365,7 @@ def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
         else url
     ]
     found: dict[tuple[str, str, str], dict[str, str]] = {}
+    listed_lead = False
     for index, page in enumerate(pages):
         try:
             raw = free_sites.read_page(page)
@@ -384,6 +407,11 @@ def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
                     )
                 ):
                     pages.append(target)
+        listed_lead |= any(
+            rank[1] == 1
+            for line in soup.stripped_strings
+            if (rank := level(" ".join(line.split()).rsplit(", ", 1)[-1]))
+        )
         for anchor in soup.select('a[href^="mailto:"]'):
             p = person(anchor, domain)
             if p:
@@ -400,6 +428,8 @@ def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
                 )
         if any(level(p["title"])[1] == 1 for p in found.values()):
             break
+    if listed_lead and not any(level(p["title"])[1] == 1 for p in found.values()):
+        raise ResearchHold("Published operating lead needs verification.")
     return select(
         list(found.values()),
         bool(

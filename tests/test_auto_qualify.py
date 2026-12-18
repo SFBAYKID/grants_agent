@@ -134,9 +134,7 @@ def test_new_award_to_three_waves(
         assert step["wave"] == i + 1
         worker.execute_step(conn, campaign, step, now)
         assert deliver.call_count == i + 1
-        assert (
-            deliver.call_args.args[-1] == ("jsmith@school.org", "mgreen@school.org")[:i]
-        )
+        assert deliver.call_args.args[-1] == ()
         with conn:
             conn.execute(
                 "UPDATE school_steps SET sent_at=? WHERE wave=?",
@@ -180,7 +178,11 @@ def test_fail_closed(
         )
     if problem == "role":
         staff.free_sites.read_page.side_effect = lambda url: (
-            HOME if url == URL else TEAM.replace(b"Facilities Manager", b"Teacher")
+            HOME
+            if url == URL
+            else TEAM.replace(b"Facilities Manager", b"Teacher").replace(
+                b"Facilities Director", b"Teacher"
+            )
         )
     if problem == "customer":
         auto.review._customers.return_value = (set(), {"testnorthcommunitychurch"})
@@ -264,14 +266,17 @@ def test_public_district(
 
 
 def test_repeated_contact_and_role_ambiguity() -> None:
-    """No skipping an absent manager, multiple managers or a missing department head."""
+    """Only an unambiguous owner can start and missing rungs are skipped."""
     one = dict(email="one@example.org", title="Facilities Manager", name="One Person")
     two = dict(email="two@example.org", title="Facilities Manager", name="Two Person")
     with pytest.raises(staff.ResearchHold):
         staff.select([one, two], False)
-    assert staff.select([one, dict(two, title="Superintendent")], False) == [one]
+    executive = dict(two, title="Superintendent")
+    assert staff.select([one, executive], False) == [one, executive]
+    director = dict(two, title="IT Director")
+    assert staff.select([director], False) == [director]
     with pytest.raises(staff.ResearchHold):
-        staff.select([dict(two, title="IT Director")], False)
+        staff.select([director, dict(one, title="Security Director")], False)
 
 
 @pytest.mark.parametrize(
@@ -407,3 +412,39 @@ def test_open_district_window() -> None:
     assert not open_at("2024-09-30", None)
     assert not open_at("2024-09-30", "2027-09-30", 0)
     assert not open_at("2021-12-23", "2027-09-30")
+
+
+def test_director_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sole verified director may start. A listed manager with a mismatched address blocks fallback."""
+    conn = setup_award(tmp_path, monkeypatch)
+    staff.free_sites.read_page.side_effect = lambda url: (
+        HOME if url == URL else TEAM.replace(b"jsmith@", b"unknown@")
+    )
+    assert auto.run(conn, NOW, 10, True) == 0
+    assert not _campaign(conn)
+    auto.neverbounce.verify.assert_not_called()
+    staff.free_sites.read_page.side_effect = lambda url: (
+        HOME if url == URL else TEAM.replace(b"Facilities Manager", b"Teacher")
+    )
+    tomorrow = NOW + timedelta(days=1)
+    assert auto.run(conn, tomorrow, 10, True) == 0
+    pending = _step(conn)
+    assert pending["recipient"] == "mgreen@school.org"
+    assert worker.autonomous(conn, _campaign(conn), pending)
+    with conn:
+        conn.execute(
+            "UPDATE school_steps SET state='done',message_id='receipt',sent_at=? WHERE wave=1",
+            (tomorrow.isoformat(),),
+        )
+    seq.stage(conn, _campaign(conn), tomorrow + timedelta(days=1))
+    assert _step(conn)["recipient"] == "estone@school.org"
+    assert worker.autonomous(conn, _campaign(conn), _step(conn))
+    with conn:
+        conn.execute(
+            "UPDATE school_steps SET recipient='MGREEN@school.org' WHERE wave=2"
+        )
+    with pytest.raises(staff.ResearchHold, match="already contacted"):
+        worker.claim_send(
+            conn, _campaign(conn), _step(conn), tomorrow + timedelta(days=1), 20
+        )
+    conn.close()

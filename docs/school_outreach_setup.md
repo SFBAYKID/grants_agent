@@ -94,8 +94,8 @@ GRANT_SCHOOL_AUTOMATIC=1 opts eligible unposted drafts into automatic delivery
 after authorized contact research. Leave it unset for individual approvals.
 GRANT_SCHOOL_SEND_ENABLED remains a separate switch. Paid research still
 requires owner approval. Only verified, distinct contacts qualify for automatic
-waves. Start with the operations lead, then the department head copying the lead,
-then the superintendent copying both. Stop at the first missing role. Check
+waves. Start with the operations lead, then the department head and executive sponsor.
+Skip absent roles. Never copy earlier recipients or deliver twice to an address. Check
 replies, customer history, prior outreach, suppression and mailbox readiness
 before sending. Hold the four December 17 pilot domains outside this workflow.
 
@@ -157,7 +157,7 @@ parent and subaward, name, award date, positive amount and full recipient street
 and ZIP on the official page. SVPP requires a fresh official NCES website match. Published
 same-domain staff mailboxes require corroborating staff names, titles and a single role per
 block. Prefer a facilities manager over a coordinator, then a matching department director
-and an executive. Stop at the first missing role. No invented addresses or paid search.
+and an executive. With no published manager or coordinator, a single verified operational director can start. Ambiguous directors stay on hold. No invented addresses or paid search.
 NeverBounce remains capped at 500 checks monthly and reuses its ledger. Holds retry after
 24 hours. Grant records the directory, role, contact and award and repeats the evidence check
 before each wave. Changes stop delivery. The original Loretto pilot remains separately bound.

@@ -131,7 +131,7 @@ def test_auto_waves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert step["recipient"] == people[i]["email"]
         worker.execute_step(conn, campaign, step, now)
         assert send.call_count == i + 1
-        assert send.call_args.args[-1] == tuple(p["email"] for p in people[:i])
+        assert send.call_args.args[-1] == ()
         assert _step(conn)["approved_by"] is None
         with conn:
             conn.execute(

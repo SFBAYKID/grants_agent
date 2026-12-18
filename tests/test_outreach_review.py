@@ -47,7 +47,7 @@ def test_review(tmp_path: Path) -> None:
     assert [r["id"] for r in rows] == [1, 5, 6]
     data = review.report(conn, rows, today, {}, 1)
     assert [len(x) for x in data] == [5, 4, 4, 4, 2, 2]
-    assert data[3][2][2] == "Operations lead, Department head"
+    assert data[3][2][2] == "—"
     # Only show the disconnected banner when the corresponding migration is missing.
     tables = {
         r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
