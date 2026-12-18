@@ -101,3 +101,14 @@ before sending. Hold the four December 17 pilot domains outside this workflow.
 
 The production pilot monitor has its own ledger and checks only the four
 original Brett threads. It cannot initiate email or schedule follow-ups.
+
+## Gmail activity verification
+
+Run `python -m grant_watch.school_activity --execute` every six hours under flock, including weekends.
+Without the flag this is a preview. It stores paired Gmail timestamps in the private fleet file.
+The Dec 17 console check confirmed the local-write tag on all three mailboxes. Gmail indexes it
+on incoming messages. Independently require automated Sent metadata matching the observed mailbox,
+OOF header and message ID signature. A Grant send cannot count. This measures ongoing traffic,
+not provider switch status or inbox placement. Keep the console enable flag and aligned seed checks.
+A missing completed Pacific day, stale signal in either direction, scan error, or span under 720
+hours holds sending. Historical pairs are cached per address. No Smartlead API or model calls.

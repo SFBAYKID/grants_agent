@@ -53,6 +53,16 @@ def evaluate(data: dict, now: datetime) -> list[str]:
                 "Grant mailbox, roster owner and Smartlead ID must match the assigned fleet"
             )
         seen_addresses.add(email)
+        if "gmail_activity" in box:
+            if (
+                box.get("warmup_active") is not True
+                or box.get("aligned_seed_passed") is not True
+                or not paired(box["gmail_activity"], email, now)
+            ):
+                holds.append(
+                    f"{email}: needs 30 days of paired Gmail activity and aligned seed."
+                )
+            continue
         if (
             box.get("continuous_warmup_started_at") is None
             or box.get("checked_at") is None
@@ -72,3 +82,35 @@ def evaluate(data: dict, now: datetime) -> list[str]:
                 f"{email}: the internal seed needs aligned SPF, DKIM and DMARC evidence."
             )
     return holds
+
+
+def paired(activity: object, email: str, now: datetime) -> bool:
+    """Require two independent signals each Pacific day over at least 720 elapsed hours."""
+    from .school_drip import PACIFIC
+
+    if not isinstance(activity, dict) or activity.get("address") != email:
+        return False
+    observed = _stamp(activity["observed_at"])
+    if not timedelta(0) <= now - observed <= timedelta(hours=24):
+        return False
+    days = activity["days"]
+    latest = None
+    for offset in range(32):
+        day = now.astimezone(PACIFIC).date() - timedelta(days=offset)
+        if day.isoformat() not in days:
+            if not offset:
+                continue
+            return False
+        incoming, outgoing = map(_stamp, days[day.isoformat()])
+        if any(
+            t > observed or t.astimezone(PACIFIC).date() != day
+            for t in (incoming, outgoing)
+        ):
+            return False
+        if latest is None:
+            latest = min(incoming, outgoing)
+            if now - latest > timedelta(hours=24):
+                return False
+        if latest - max(incoming, outgoing) >= timedelta(days=30):
+            return True
+    return False
