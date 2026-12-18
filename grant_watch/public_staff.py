@@ -333,7 +333,7 @@ def staff(row: sqlite3.Row, url: str, domain: str) -> list[dict[str, str]]:
                     and urlsplit(target).netloc == urlsplit(url).netloc
                     and re.fullmatch(r"https://[a-z0-9.-]+/[a-zA-Z0-9/_-]+", target)
                     and re.fullmatch(
-                        r"(?:our |meet the |faculty (?:and|&) )?(?:staff|team|staff directory|directory|leadership|administration)",
+                        r"(?:our |meet the |district |faculty (?:and|&) )?(?:staff|team|staff directory|directory|leadership|administration|technology|facilities|operations|safety (?:and|&) security)",
                         link.get_text(" ", strip=True),
                         re.I,
                     )

@@ -46,7 +46,14 @@ def available(conn: sqlite3.Connection, now: datetime) -> bool:
     ).fetchone()
     if used >= limit or (used and last is None):
         return False
-    cutoff = now - timedelta(seconds=9 * 3600 // limit)
+    # Anchor each release to 8am. Rounding each 27-minute gap up to the
+    # next five-minute worker tick would otherwise lose two sends per day.
+    period = 9 * 3600 // limit
+    opening = start.replace(hour=8)
+    if now < opening + timedelta(seconds=used * period):
+        return False
+    # Permit one tick of jitter without letting missed slots cause a burst.
+    cutoff = now - timedelta(seconds=period - 300)
     return (
         not used
         or last

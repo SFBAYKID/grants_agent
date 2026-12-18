@@ -172,3 +172,36 @@ def test_provider_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.delenv("GRANT_SCHOOL_SUPPRESSION_PATH", raising=False)
     held = school_preflight.holds(START)
     assert "NeverBounce" in held and "shared-history" in held
+
+
+@pytest.mark.parametrize("days,limit", [(0, 20), (7, 30), (14, 40), (21, 50)])
+def test_five_minute_ticks(tmp_path: Path, days: int, limit: int) -> None:
+    """Allow each shared slot on real worker ticks, including small delivery jitter."""
+    conn = db.connect(tmp_path / "ticks.db")
+    sent = []
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for tick in range(109):
+            now = START + timedelta(
+                days=days, minutes=5 * tick, seconds=(tick * 11) % 40
+            )
+            if not drip.available(conn, now):
+                continue
+            key = str(tick)
+            conn.execute(
+                """INSERT INTO school_sequences(id,mode,district,owner,sender,domain,entity,program,source_url,picks,created_at,state)
+                VALUES(?,'production',?,'owner',?,'example.org','test','program','test','[]',?,'active')""",
+                (key, key, str(tick % 3), now.isoformat()),
+            )
+            conn.execute(
+                """INSERT INTO school_steps(token,sequence_id,wave,recipient,subject,body,channel,state,started_at)
+                VALUES(?,?,1,'a','b','c','d','sending',?)""",
+                (key, key, now.isoformat()),
+            )
+            sent.append(now)
+            assert not drip.available(conn, now)
+    assert len(sent) == limit
+    assert all(
+        (b - a).total_seconds() >= 32400 // limit - 300 for a, b in zip(sent, sent[1:])
+    )
+    conn.close()

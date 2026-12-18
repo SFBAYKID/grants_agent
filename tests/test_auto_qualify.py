@@ -225,7 +225,10 @@ def test_invalid_and_changed_contact(
     conn.close()
 
 
-def test_public_district(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("older", [False, True])
+def test_public_district(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, older: bool
+) -> None:
     """A public SVPP award requires its own NCES website, no nonprofit override."""
     conn = setup_award(tmp_path, monkeypatch)
     source = "usaspending:16.071"
@@ -238,6 +241,13 @@ def test_public_district(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         conn.execute(
             "UPDATE source_observations SET source=?,source_item_id='42'", (source,)
         )
+        if older:
+            conn.execute(
+                "UPDATE funding_events SET occurred_on='2025-10-10',backfill=1,suppressed=1"
+            )
+            conn.execute("UPDATE leads SET funds_end=NULL")
+            assert not auto.candidates(conn, NOW, (set(), set()))
+            conn.execute("UPDATE leads SET funds_end='2028-09-30'")
     lookup = Mock(return_value=Mock(website=URL, status="verified"))
     monkeypatch.setattr(staff.nces, "fetch_official_website", lookup)
     staff.free_sites.read_page.side_effect = lambda url: (
@@ -310,4 +320,45 @@ def test_directory_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert prepare.call_count == 2
     assert prepare.call_args.args[1] == direct[0][0]
     assert not conn.execute("SELECT * FROM school_research_holds").fetchall()
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "age,backfill,suppressed,expected",
+    [
+        (115, 1, 1, True),
+        (300, 0, 0, True),
+        (366, 1, 1, False),
+        (100, 0, 1, False),
+        (45, 1, 1, False),
+    ],
+)
+def test_confirmed_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    age: int,
+    backfill: int,
+    suppressed: int,
+    expected: bool,
+) -> None:
+    """Historical research is limited to confirmed awards and cannot clear a suppression-only event."""
+    conn = setup_award(tmp_path, monkeypatch)
+    with conn:
+        conn.execute(
+            "UPDATE funding_events SET occurred_on=?,backfill=?,suppressed=?",
+            ((NOW.date() - timedelta(days=age)).isoformat(), backfill, suppressed),
+        )
+    monkeypatch.setattr(
+        staff, "recipient_address", Mock(return_value="101 e main st dallas tx 75223")
+    )
+    assert auto.run(conn, NOW, 10, True) == 0
+    assert bool(_campaign(conn)) == expected
+    if expected:
+        assert "Congratulations" not in _step(conn)["body"]
+        with conn:
+            conn.execute("UPDATE funding_events SET backfill=0,suppressed=1")
+        with pytest.raises(staff.ResearchHold):
+            auto.directory.recheck(conn, _campaign(conn), NOW)
+    else:
+        auto.neverbounce.verify.assert_not_called()
     conn.close()

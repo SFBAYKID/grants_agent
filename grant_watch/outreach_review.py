@@ -7,13 +7,13 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-from . import db, google_sheets, scoring
+from . import db, google_sheets, school_awards
 from .db_common import UNCLAIMED_LEAD_PREDICATE
 from .enrich import salesforce
 from .presentation import display_entity_name
@@ -59,22 +59,27 @@ def _customers() -> tuple[set[str], set[str]]:
 
 
 def research(
-    conn: sqlite3.Connection, today: date, accounts: set[str], names: set[str]
+    conn: sqlite3.Connection,
+    today: date,
+    accounts: set[str],
+    names: set[str],
+    *,
+    limit: int | None = 900,
 ) -> list[sqlite3.Row]:
     """Pick the newest verified funding event per organization; never clear for sending."""
     rows = conn.execute(
         f"""SELECT l.id,l.entity_name,l.state,l.program,l.nces_id,l.source_item_id,l.source,
         e.occurred_on,e.amount,coalesce(nullif(e.source_url,''),l.detail_url) AS url,
-        e.source_locator,l.nces_website_status
+        e.source_locator,l.nces_website_status,l.funds_end,e.event_type,e.backfill,e.suppressed
         FROM leads l JOIN funding_events e ON e.id=l.current_event_id AND e.lead_id=l.id
         WHERE l.status IN ('new','surfaced') AND l.program IN ('NSGP','SVPP')
         AND e.verification_status='verified' AND e.event_type IN ('award_announced','award_obligated')
-        AND e.date_precision='day' AND e.suppressed=0 AND e.backfill=0
+        AND e.date_precision='day'
         AND e.occurred_on BETWEEN ? AND ? AND (NULLIF(l.funds_end,'') IS NULL OR l.funds_end>=?)
         AND {PROACTIVE_SOURCE_PREDICATE} AND {UNCLAIMED_LEAD_PREDICATE}
         ORDER BY e.occurred_on DESC,l.id""",
         (
-            scoring.card_award_cutoff(today).isoformat(),
+            (today - timedelta(days=548)).isoformat(),
             today.isoformat(),
             today.isoformat(),
         ),
@@ -123,14 +128,24 @@ def research(
         if (
             name in names
             or name in blocked_names
-            or not scoring.award_is_card_fresh(r["occurred_on"], today)
+            or not school_awards.eligible(
+                today,
+                r["occurred_on"],
+                r["source"],
+                r["program"],
+                r["event_type"],
+                r["amount"],
+                r["funds_end"],
+                r["backfill"],
+                r["suppressed"],
+            )
         ):
             continue
         if not str(r["url"]).startswith("https://www.usaspending.gov/award/"):
             continue
         seen.update(keys)
         chosen.append(r)
-        if len(chosen) >= 900:
+        if limit is not None and len(chosen) >= limit:
             break
     return chosen
 

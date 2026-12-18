@@ -38,6 +38,7 @@ def candidates(
             (now.isoformat(),),
         )
     }
+    retries = dict(conn.execute("SELECT lead_id,retry_at FROM school_research_holds"))
     domains = {
         r[0]
         for r in conn.execute(
@@ -45,12 +46,14 @@ def candidates(
         )
     }
     result = []
-    for r in review.research(conn, today, *customers):
+    for r in review.research(conn, today, *customers, limit=None):
         if r["id"] in held or r["source_item_id"] in directory.SITES:
             continue
         if r["source"] == public_staff.SUB:
             key = r["source"] + "|" + r["state"] + "|" + review._key(r["entity_name"])
-            url = sites.get(key, {}).get("url", "")
+            url = free_sites.SEEDS.get(
+                (r["state"], review._key(r["entity_name"]))
+            ) or sites.get(key, {}).get("url", "")
         elif (
             r["source"] in public_staff.PRIME
             and r["nces_id"]
@@ -68,7 +71,9 @@ def candidates(
             and (r["state"], review._key(r["entity_name"])) not in free_sites.SEEDS
         )
         result.append((r["id"], url, needs_lookup))
-    return result
+    # Stable sort preserves newest first among untried awards. Rotate
+    # expired holds oldest retry first so one cohort cannot monopolize a batch.
+    return sorted(result, key=lambda entry: retries.get(entry[0], ""))
 
 
 def run(conn: sqlite3.Connection, now: datetime, limit: int, execute: bool) -> int:

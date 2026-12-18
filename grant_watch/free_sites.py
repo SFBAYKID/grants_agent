@@ -27,6 +27,15 @@ from .state_codes import US_STATE_NAMES
 AGENT = "GrantResearch/1.0 (https://monarchconnected.com)"
 # Public starting pages only. Matching a name here does not verify a campus or a person.
 PAGES = {
+    ("NH", "Tower Hill Church"): "th.church/our-staff/",
+    ("WY", "Highland Park Community Church of God"): "hpcc.church/about",
+    ("IA", "Valley Evangelical Free Church of West Des Moines"): "valley.church/",
+    ("MS", "Hawkins United Methodist Church"): "www.hawkinsumc.org/",
+    ("TX", "The Woodlands Methodist Church"): "people.twmc.org/staff",
+    ("GA", "St Martin's Episcopal School"): "www.stmartinschool.org/",
+    ("MI", "St Joan of Arc School"): "stjoan.net/teachers",
+    ("MI", "Heritage Church of Macomb"): "heritagechurch.com/who-we-are",
+    ("MS", "First Baptist Church of Clinton Mississippi"): "www.fbclinton.org/",
     ("UT", "Autism Solutions Academy"): "autismsolutionsacademy.org/staff/",
     ("ID", "Holy Family Catholic School"): "hfcs-cda.org/about-hfcs/meet-the-team/",
     ("MS", "Presbyterian Christian School"): "pcsk12.org/",
@@ -127,6 +136,9 @@ def lookup(name: str, state: str) -> str:
 def read_page(url: str) -> bytes:
     """Use pinned public IPv4 with certificate validation and no redirects, cookies or proxy."""
     parts = urlsplit(url)
+    if not parts.path:
+        url += "/"
+        parts = urlsplit(url)
     host = parts.hostname or ""
     if not re.fullmatch(
         r"https://(?:[a-z0-9-]+\.)+[a-z]{2,63}/[a-zA-Z0-9/_-]*", url
@@ -242,19 +254,21 @@ def run(today: date, limit: int) -> None:
         raise ValueError("Private site cache required")
     cache = saved(today)
     with closing(db.connect_readonly()) as conn:
-        rows = review.research(conn, today, *review._customers())
+        rows = review.research(conn, today, *review._customers(), limit=None)
     checked = 0
     seen_hosts: set[str] = set()
     for row in sorted(
         rows, key=lambda r: (r["state"], review._key(r["entity_name"])) not in SEEDS
     ):
+        if row["source"] in {"usaspending:16.071", "usaspending:16.710"}:
+            continue
         if checked >= limit:
             break
         name, state = row["entity_name"], row["state"]
         key = row["source"] + "|" + state + "|" + review._key(name)
-        if key in cache:
-            continue
         url = SEEDS.get((state, review._key(name)), "")
+        if key in cache and (not url or cache[key]["url"] == url):
+            continue
         status = "No unique site found"
         try:
             url = url or lookup(name, state)

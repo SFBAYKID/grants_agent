@@ -161,3 +161,19 @@ and an executive. Stop at the first missing role. No invented addresses or paid 
 NeverBounce remains capped at 500 checks monthly and reuses its ledger. Holds retry after
 24 hours. Grant records the directory, role, contact and award and repeats the evidence check
 before each wave. Changes stop delivery. The original Loretto pilot remains separately bound.
+
+## Filling weekday capacity from earlier awards
+
+Directory outreach reviews untried organizations newest first, then retries expired holds
+in order of retry date. The tracker displays up to 900 research rows. Qualification scans
+beyond that display limit. The new-award Slack alert cutoff remains unchanged.
+For older USAspending obligations, NSGP research goes back 365 days and SVPP up to 548 days
+when the documented spending window remains open. Older obligations must have a positive
+amount. Only the paired historical import flags on dated obligations are accepted alongside
+normal records. Suppression alone, stale confirmation, expired funding and contact blocks
+still stop outreach. First contact asks whether planning is ongoing.
+
+The shared worker releases slots from 8 a.m. Pacific at the day's average interval.
+A five-minute polling delay does not move all subsequent slots. An independent minimum
+spacing of the interval minus five minutes prevents catch-up bursts. Uncertain sends
+consume capacity. All existing delivery and mailbox gates still apply.

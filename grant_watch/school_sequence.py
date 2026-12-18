@@ -327,6 +327,12 @@ def stage(conn: sqlite3.Connection, seq: sqlite3.Row, now: datetime) -> None:
         school = display_entity_name(seq["entity"])
         subject = f"{seq['program']} at {school}"
         body = outreach.intro(school, seq["program"], seq["amount"], person["first"])
+        if wave == 1 and automatic and person.get("evidence"):
+            body = (
+                f"Hi {person['first']},\n\nI saw {school} listed for the {seq['program']} program. "
+                "I’m with Monarch Connected. Is your team still evaluating access control or camera upgrades?\n\n"
+                "If you’d prefer no further emails from Monarch Connected, just reply and let me know."
+            )
         if wave == 2:
             body = (
                 f"Hi {person['first']},\n\nWho coordinates campus technology planning for {school}’s {seq['program']} award?\n\n"

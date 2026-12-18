@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 from urllib.parse import urlsplit
 
-from . import db, school_customer_domains, scoring
+from . import db, school_customer_domains, scoring, school_awards
 from .db_common import UNCLAIMED_LEAD_PREDICATE
 from .campaign import card, policy
 from .enrich import zoominfo
@@ -49,7 +49,7 @@ def school_for(
     *,
     site: Directory | None = None,
 ) -> School:
-    """Reject unverified, historical, search-only and unbound awards before research."""
+    """Reject unverified, expired, search-only and unbound awards before research."""
     row = db.get_lead(conn, lead_id)
     if row is None or not (
         (
@@ -65,9 +65,23 @@ def school_for(
         and semantics_for(row).asserts_award
         and row["current_event_verification_status"] == "verified"
         and card.safe_url(row["current_event_source_url"])
-        and not row["current_event_suppressed"]
-        and not row["current_event_backfill"]
-        and scoring.award_is_card_fresh(row["current_event_occurred_on"], today)
+        and (
+            school_awards.eligible(
+                today,
+                row["current_event_occurred_on"],
+                row["source"],
+                row["program"],
+                row["current_event_type"],
+                row["amount"],
+                row["funds_end"],
+                row["current_event_backfill"],
+                row["current_event_suppressed"],
+            )
+            if site and not site.titles
+            else not row["current_event_suppressed"]
+            and not row["current_event_backfill"]
+            and scoring.award_is_card_fresh(row["current_event_occurred_on"], today)
+        )
     ):
         raise ResearchHold(
             "This lead needs a current, verified school award and NCES website."
