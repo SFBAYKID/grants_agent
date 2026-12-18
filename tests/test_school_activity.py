@@ -27,12 +27,13 @@ def test_pairing() -> None:
     assert not fleet.paired({}, ADDRESS, NOW)
 
 
-def test_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("segment", ["abcdefab123456", "abcdefab12"])
+def test_sent(monkeypatch: pytest.MonkeyPatch, segment: str) -> None:
     """A Grant campaign or incoming tag cannot independently qualify the mailbox."""
     fields = {
         "From": ADDRESS,
         "X-Auto-Response-Suppress": "OOF",
-        "Message-ID": "<12345678-1234-1234-1234-abcdefab123456-123456789012@monarchconnectedhq.com>",
+        "Message-ID": f"<12345678-1234-1234-1234-{segment}-123456789012@monarchconnectedhq.com>",
     }
     monkeypatch.setattr(activity.time, "sleep", lambda _: None)
     for expected in (NOW, None):

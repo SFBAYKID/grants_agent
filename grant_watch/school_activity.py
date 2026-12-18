@@ -64,7 +64,7 @@ def sample(
                         .split("-"),
                     )
                 )
-                != [4, 4, 4, 8, 12, 14]
+                not in ([4, 4, 4, 8, 12, 14], [4, 4, 4, 8, 10, 12])
                 or "SENT" not in labels
                 or sender != address
                 or fields.get("x-auto-response-suppress") != "OOF"
